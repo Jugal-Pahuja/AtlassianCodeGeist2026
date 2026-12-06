@@ -1,0 +1,213 @@
+# VaultGate: manual test checklist for the new work
+
+This list covers everything added on **6–7 Dec 2026** (commit after `a8772fa "UI enhancement"`).
+Tick each box as you go. If something fails, note **what you did, what you expected, what you saw**, and take a screenshot.
+
+Automated tests already pass (`cd vaultgate && npm test` → **114 passing**). This checklist is about checking it on the **real Jira site**.
+
+- **Site:** https://one-atlas-zsuy.atlassian.net
+- **Environment:** development (deployed version **4.5.0**)
+- **Admin page:** Jira ⚙️ **Settings → Apps →** **VaultGate** (left menu)
+- **Ticket panel:** open any ticket (e.g. **PAY-1**) → the **VaultGate** section
+
+---
+
+## 0. Before you start
+
+- [ ] **Jio users: turn on a VPN** (or set DNS to `1.1.1.1` / `8.8.8.8`). Jio's DNS blocks `*.atlassian-dev.net`, and VaultGate then shows **endless grey loading bars**. This is not an app bug.
+- [ ] Pull the latest code: `git pull` on `main`.
+- [ ] You need **two Jira accounts** for some tests: **Account A** creates or edits tickets, and **Account B** is an independent person who touched nothing. Mark which tests need B.
+- [ ] For the code-evidence tests: Node.js 18+ and an **Atlassian API token** for your account (id.atlassian.com → Security → API tokens). Never paste the token into chat or into a file in the repo.
+- [ ] **Settings changes may need a second admin.** If "Settings changes need a second Jira admin" is ON, every save becomes a *proposal* that a **different** admin must approve on the admin page. Either have Account B (as admin) approve, or switch that rule off first (which itself needs approval).
+
+---
+
+## 1. Ticket panel redesign
+
+Open **PAY-1** → VaultGate section. (Hard refresh: Cmd+Shift+R.)
+
+- [ ] **Status card** at the top: coloured card, big icon, headline (e.g. "You can't approve this release"), one sentence explaining why, and risk tags underneath.
+- [ ] **"Find an approver"** button (blue) jumps to the **Approvers** tab.
+- [ ] **Refresh** button reloads the panel.
+- [ ] **Tabs:** Overview · Approvers · Readiness · Evidence. The active tab has a **blue underline** and blue bold text; others are grey with a hover highlight. Tabs show **count badges** (e.g. Approvers 5, Readiness 1/4).
+- [ ] **Overview → chain map:** 4 boxes (Spec docs → Code → Ticket → Approver) joined by lines. Each box has an icon, title, short detail and a ✓ / ✕ / ⚠ status. The top edge and connecting line are coloured by status, and a box with a problem has a light red tint.
+- [ ] **Overview → emergency card** (only when you are blocked): card with a red left edge, ⚠ icon, "Production outage right now?", explanation, red **Emergency override** button. Clicking it opens a dialog (**Cancel**, don't actually break glass unless testing F7).
+- [ ] **Approvers tab:** "Why you are blocked" card listing each reason with a "Direct" tag; "Independent approvers" card with avatars, "why them" text and **Ask to approve** buttons; small ⓘ note at the bottom.
+- [ ] **Readiness tab:** two side-by-side cards (Risk level, Independent sign-offs with progress bar), then the "Before you ask for approval" checklist with ✓/✕/⚠ icons, fix text and status tags.
+- [ ] **Evidence tab:** "Who was involved" card (person, what they did, Direct / steps back), **Pull requests** card, and either a **Receipt** card (after approval) or a "No receipt yet" card with a lock icon.
+- [ ] Footer: one small grey line "Runs on Atlassian · VaultGate data stays in your Atlassian cloud."
+- [ ] **Plain field names:** in Evidence → Who was involved, edits read like "edited this ticket (agent session)", **not** "(AgentSession)".
+- [ ] Check it looks right in **Jira dark mode** too (profile → Theme → Dark).
+
+---
+
+## 2. Hard locks (cannot be switched off)
+
+### 2.1 Shown on the admin page
+- [ ] Admin page → **Settings** tab → at the top, an info box "Hard locks: these can never be switched off" listing **3 Locked** rows: Fail-closed, AI and bots never approve, No approval without a receipt.
+- [ ] The old **"Block approvals if VaultGate can't finish its check"** toggle is **gone** from Settings.
+
+### 2.2 Bypass detector ("no approval without a receipt")
+Needs: the **"VaultGate: independent approver"** validator added to the PAY workflow's approval transition, and used **at least once** (so VaultGate learns which status is the "approved" status).
+- [ ] Do one normal approval through the transition that has the validator (VaultGate allows or blocks it, either is fine). This teaches it the guarded status.
+- [ ] Now move a ticket into that **same status without the validator**, e.g. via a different transition that has no VaultGate check (create one temporarily if needed), or after temporarily removing the validator.
+- [ ] Expected on that ticket:
+  - [ ] a **comment**: "🚫 VaultGate: approved WITHOUT the VaultGate check… recorded permanently as bypass record #N"
+  - [ ] panel status card is red: **"Approved without VaultGate"**, plus a red "Bypass record #N" alert
+  - [ ] Admin page → **Change Autopilot** tab → "Approvals that skipped VaultGate" lists it
+  - [ ] Admin page → **Receipt chain** tab still says **chain intact** (the bypass record is part of the chain)
+  - [ ] Admin page → **Audit Room** → scorecard has a line **"Approvals that skipped VaultGate: 1"** marked red
+- [ ] **Restore the workflow** afterwards (put the validator back).
+
+### 2.3 AI and bots never approve
+- [ ] If you have a bot/app account that can transition tickets: try to approve with it → refused with "AI agents and bots can never approve releases". (Skip if no bot account can transition.)
+
+---
+
+## 3. Change Autopilot (replaces the weekly CAB meeting for low-risk changes)
+
+### 3.1 Setup (admin page → Settings)
+- [ ] Turn ON **"Sort releases into lanes…"** (Change Autopilot).
+- [ ] Paste into **Standard-change templates**:
+  ```json
+  [{"id":"copy","name":"Text / copy change","maxRisk":"LOW"}]
+  ```
+- [ ] Under **People → Change Advisory Board (CAB) members**, add **Account B** (or any user who is not you).
+- [ ] Set **Audit Room → Confluence space key** (any space you can write to).
+- [ ] **Save settings** (then get the proposal approved by a second admin if required).
+- [ ] Validation check: try a template with `"maxRisk":"CRITICAL"` → after saving, the template's max risk shows **LOW** (templates are capped at MEDIUM; invalid values fall back to LOW). Try an invalid id like `"Bad Id!"` → the **whole** template list is rejected and the old one is kept. Put the good template back.
+
+### 3.2 Admin → Change Autopilot tab
+- [ ] Shows **On**, the number of CAB members and templates, and a table of templates with the label to claim each (`std-copy`).
+- [ ] Remove all CAB members (temporarily) → a red box "No CAB members configured… NORMAL changes cannot be approved" appears. Put them back.
+- [ ] **Lead time** table shows rows Standard / Normal / Emergency / Before Autopilot (mostly "—" until approvals happen).
+- [ ] Type `PAY` → **Build agenda** → a table of open PAY tickets with Lane, Risk, Readiness, Sign-offs and "Why this lane".
+- [ ] **Publish to Confluence** → a link appears → the Confluence page "VaultGate CAB agenda: PAY" has a "For CAB review" table and a "Standard changes" table.
+
+### 3.3 Ticket panel with Autopilot on
+- [ ] PAY-1 status card shows a **"Normal change · CAB"** tag.
+- [ ] Readiness tab → **Change lane** card explains the lane, lists the reasons, and shows the CAB members it is waiting for.
+
+### 3.4 NORMAL change needs a CAB member (needs Account B)
+- [ ] On a ticket with no `std-` label: an independent non-CAB person approves → **refused** with a message about needing a **CAB member** (their sign-off is recorded).
+- [ ] A CAB member who didn't work on it approves → **goes through**. Receipt comment appears.
+
+### 3.5 STANDARD change skips the CAB (needs Account B)
+Create a fresh ticket (e.g. PAY-2) that is low risk:
+- [ ] Summary/description **without** payment words (no "payment", "upi", "card", "ledger"… so risk stays LOW).
+- [ ] Add the label **`std-copy`**.
+- [ ] Description includes: **"Rollback plan: revert the text."** and **"Tested on staging, QA passed."**
+- [ ] **Link** it to another ticket (or a Confluence page).
+- [ ] Panel → tag shows **"Standard change"**; Readiness → Change lane card says it matches "Text / copy change" and every rule passed.
+- [ ] Account B (not a CAB member, didn't touch it) approves → **goes through without any CAB member**.
+- [ ] Now remove the rollback line from a similar ticket → it falls back to **Normal change · CAB** with the reason "Not every readiness check is green (Rollback plan)".
+- [ ] Add two labels `std-copy` and `std-other` → **Normal**, reason "exactly one is allowed".
+- [ ] Label `std-nope` (a template that doesn't exist) → **Normal**, reason "not an approved standard-change template".
+
+---
+
+## 4. Auditor Autopilot (answers an auditor's request list)
+
+Admin page → **Auditor Autopilot** tab.
+
+- [ ] Click **Use sample** → the box fills with a CSV → **Check requests**.
+- [ ] Totals show OK / exception / gap / invalid counts, and whether the **receipt chain is intact**.
+- [ ] Each row shows Request, Status (**OK** green / **EXCEPTION** red / **GAP** yellow / **INVALID** grey), what was asked, evidence (receipt numbers) and the finding.
+- [ ] A request with **no matching receipts** is a **GAP** ("VaultGate has no evidence for it"), **never OK**.
+- [ ] Bad rows are **INVALID** with a clear reason. Try:
+  ```
+  id,keyword,period,tag,project
+  A1,payment,2026-Q4,,PAY
+  A1,duplicate,,,
+  A2,,Q4 2026,,
+  A3,,,,
+  ```
+  → second A1 = "Duplicate id", A2 = period must look like 2026-Q3, A3 = "Fill at least one of…".
+- [ ] A header with an unknown column (e.g. `id,colour`) → whole list refused: "Unknown column(s)".
+- [ ] After a few real approvals exist (from section 3), run `id,project` / `R1,PAY` → **OK** with the receipt numbers.
+- [ ] If any receipt has a problem (self-approval in watch-only mode, unreviewed emergency override, changed after approval, a bypass record, or a non-independent code review), that request is **EXCEPTION** and lists the exact failed control.
+- [ ] **Publish response to Confluence** → "Response published" with a page link and a **pack fingerprint**. The Confluence page has the table, and the JSON pack is **attached**.
+- [ ] Download the attached JSON and verify offline: `node vaultgate/tools/verify-audit-pack.mjs vaultgate-audit-response.json` → **CHAIN INTACT**.
+
+---
+
+## 5. Code evidence (who wrote the code, who reviewed it)
+
+How it works: the CI pipeline writes **signed** pull-request facts into the Jira ticket (hidden issue property `vaultgate-code`). VaultGate verifies the signature every time. Nothing calls into VaultGate from outside, so the app stays **Runs on Atlassian**.
+
+### 5.1 Setup
+- [ ] Admin page → **Code evidence** tab → **Generate secret** → a yellow box shows the secret **once**. Copy it, then click "I have stored it". Reload: it's **not shown again**, and the status says **Secret set**.
+- [ ] Settings → **Code evidence**:
+  - minimum risk: leave `HIGH` (default) for now
+  - **Code identity map**, e.g. (use real Atlassian account ids; you can find them in a user's profile URL):
+    ```json
+    [{"accountId":"<Account A id>","name":"A","ids":["github:alice-dev"]},
+     {"accountId":"<Account B id>","name":"B","ids":["github:bob-dev"]}]
+    ```
+  - Save (and get it approved if needed).
+
+### 5.2 Send an attestation (run in YOUR terminal, not in chat)
+Create `attestation.json` (change `PAY-1` / logins as needed):
+```json
+{
+  "provider": "github",
+  "repository": "bank/payments-service",
+  "issueKeys": ["PAY-1"],
+  "pullRequest": {
+    "id": "481", "title": "Test PR", "url": "https://github.com/x/y/pull/481", "state": "MERGED",
+    "author": { "login": "alice-dev" },
+    "approvers": [{ "login": "bob-dev" }],
+    "mergeSha": "9f2c1e7a4b"
+  },
+  "commits": [{ "sha": "3a1b9c0d2e", "author": { "login": "alice-dev" } }],
+  "files": ["src/app/text.ts"]
+}
+```
+```
+cd vaultgate
+VAULTGATE_SECRET=<secret> JIRA_SITE=https://one-atlas-zsuy.atlassian.net \
+JIRA_USER=<your email> JIRA_TOKEN=<api token> node tools/send-attestation.mjs ../attestation.json
+```
+- [ ] Script prints `PAY-1: attestation for bank/payments-service#481 written.`
+
+### 5.3 What you should see
+- [ ] PAY-1 → chain map **Code** box: `bank/payments-service#481`, status **✓ Independent review**.
+- [ ] Evidence tab → **Pull requests** card: PR ref, MERGED tag, "1 independent review", author shown as Account A, reviewed by Account B, merged commit `9f2c1e7a4b`.
+- [ ] Evidence → Who was involved: Account A "opened pull request bank/payments-service#481" and "wrote 1 commit…".
+- [ ] **Account A (code author) tries to approve** → refused: "You opened pull request bank/payments-service#481".
+- [ ] An independent person approves → goes through; the receipt comment shows **"Approved commit 9f2c1e7a4b"**.
+
+### 5.4 Strictness checks (edit attestation.json and re-send each time)
+- [ ] **Self-reviewed PR:** set `"approvers": [{ "login": "alice-dev" }]` → Code box **✕ Review not independent**, and **every** approver is refused ("the code review was not independent").
+- [ ] **No reviewer:** `"approvers": []` → refused, "has no code-review approval".
+- [ ] **Unknown author when evidence is required:** set minimum risk to `LOW` in Settings, use `"author": {"login":"stranger"}` → refused: "not linked to a Jira user… github:stranger". Add `stranger` to the identity map → allowed.
+- [ ] **Required but missing:** with minimum risk `LOW`, on a ticket with **no** attestation → refused: "needs verified code evidence… no signed code attestation".
+- [ ] **Protected path:** with the default protected path `src/payments/crypto/`, send `"files": ["src/payments/crypto/keys.ts"]` → risk becomes **CRITICAL** and code evidence becomes mandatory.
+- [ ] **Wrong secret / tampering:** run the script with a wrong `VAULTGATE_SECRET` → panel shows red "Attestation 1 failed verification: Signature does not match…", Code box **✕ Evidence failed check**, and **nobody** can approve until it's fixed.
+- [ ] **Copied evidence:** an attestation signed for `PAY-9` but placed on PAY-1 → refused "Evidence copied from another ticket is refused".
+- [ ] **Rotate secret** (admin → Code evidence → Rotate) → existing attestations now **fail verification** (red) until re-sent with the new secret. The rotation appears under "Secret rotations" with who and when.
+- [ ] Set minimum risk back to `HIGH` when done.
+
+### 5.5 Auditor control
+- [ ] After approving a release whose PR was self-reviewed (only possible in watch-only mode or before the rule applied), Auditor Autopilot marks it **EXCEPTION: Code review not independent**. (Optional: hard to set up on a real site.)
+
+---
+
+## 6. Things that must still work (quick regression)
+
+- [ ] Self-approval still blocked (creator of PAY-1 can't approve it).
+- [ ] Independent approval still writes a **receipt** comment and the panel shows "Cleared to ship" with Receipt #N.
+- [ ] Editing the ticket description after approval → "Changed after approval" (red) and a Jira comment.
+- [ ] Admin → **Receipt chain** tab: chain intact. With **Demo mode** on: Tamper → chain broken → Restore → intact.
+- [ ] Admin → **Audit Room**: scorecard loads; Publish creates/updates the Confluence page.
+- [ ] Rovo agent **VaultGate** still answers "Is PAY-1 cleared to ship?".
+- [ ] The deploy output still says **"eligible for the Runs on Atlassian program"**.
+
+---
+
+## Known limits (not bugs)
+
+- The panel shows the **lane** only when Change Autopilot is **on**.
+- The bypass detector only guards statuses that the VaultGate validator has been asked about **at least once**.
+- Code evidence comes **only** from signed attestations written by CI. Jira's Development panel (linked PRs) cannot be read by Forge apps in a supported way. Reading Bitbucket Cloud directly is planned next.
+- By default, **HIGH and CRITICAL** releases need signed code evidence. Set the minimum to `NEVER` in Settings if you need to test those releases without CI.

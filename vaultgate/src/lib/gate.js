@@ -12,16 +12,23 @@
  *   1. Break-glass token for this person   -> allowed (TEMPORARY, F7)
  *   2. Freeze window                        -> blocked, queued (F13)
  *   3. SoD involvement + contractor guard   -> blocked (F1, F14)
+ *   3b. Code review not independent, or required code evidence missing -> blocked
  *   4. Pre-check required items             -> blocked (F10)
  *   5. Sign-off quorum for the risk level   -> sign-off recorded, wait for more (F12)
+ *   6. Change Autopilot: a NORMAL change    -> sign-off recorded, needs a CAB member
+ *
+ * Before any of these: AI agents / bots are refused outright (hard lock,
+ * see locks.js). No setting can change that order.
  */
 import { kvs } from '@forge/kvs';
 import { collectEvidence } from './evidence.js';
 import { evaluate } from './sod.js';
 import {
-  scoreRisk, runPrecheck, activeFreeze, contractorsInvolved, quorumStatus, matchRiskAreas,
+  scoreRisk, runPrecheck, activeFreeze, contractorsInvolved, quorumStatus, matchRiskAreas, matchProtectedPaths, changedFiles,
 } from './policy.js';
 import { countIssues, jqlString } from './jira.js';
+import { classifyLane, cabRequirement } from './autopilot.js';
+import { codeRequired, codeGate } from './code.js';
 
 /** F12: past incidents per touched area, from the JSM incident project. */
 export async function countIncidents(evidence, config) {
@@ -79,7 +86,12 @@ export async function assess(issueKey, config, now = new Date()) {
   // F23: signed approver promises for THIS version of the ticket.
   const savedPromises = await kvs.get(`promises:${issueKey}`);
   const promises = savedPromises?.contentHash === evidence.root.contentHash ? savedPromises.by || {} : {};
-  return { evidence, contractors, incidents, risk, precheck, freeze, signoffs, breakGlass, needsSeniorLead, promises };
+  // Code evidence: is verified code evidence required for this release?
+  const needsCode = codeRequired(risk, matchProtectedPaths(changedFiles(evidence), config), config);
+  const base = { evidence, contractors, incidents, risk, precheck, freeze, signoffs, breakGlass, needsSeniorLead, promises, needsCode };
+  // Change Autopilot lane (pure; computed even when the Autopilot is off so
+  // the panel can preview it).
+  return { ...base, lane: classifyLane(base, config) };
 }
 
 /**
@@ -124,6 +136,13 @@ export function decide(a, approverId, config, now = new Date(), { approverIsAgen
     };
   }
 
+  // Code evidence: findings always block; missing/unmapped evidence blocks
+  // when this release requires code evidence.
+  const code = codeGate(a.evidence.code, a.needsCode);
+  if (code) {
+    return { allowed: false, kind: 'NORMAL', reason: code.reason, sod, message: code.message };
+  }
+
   if (config.precheckBlocks && a.precheck.failedRequired.length) {
     return {
       allowed: false, kind: 'NORMAL', reason: 'PRECHECK', sod,
@@ -146,6 +165,12 @@ export function decide(a, approverId, config, now = new Date(), { approverIsAgen
       allowed: false, kind: 'NORMAL', reason: 'QUORUM', sod, quorum, recordSignoff: true,
       message: `✔ VaultGate recorded your independent sign-off (${quorum.people.length} so far). This release is risk ${a.risk.level}, so it still needs: ${quorum.missing.join('; ')}. The last required approver's transition will go through.`,
     };
+  }
+
+  // Change Autopilot: a NORMAL change also needs a CAB member among the signers.
+  const cab = cabRequirement(a.lane, quorum.people, config);
+  if (cab) {
+    return { allowed: false, kind: 'NORMAL', reason: cab.reason, sod, quorum, recordSignoff: true, message: cab.message };
   }
 
   return { allowed: true, kind: 'NORMAL', reason: 'OK', sod, quorum, message: 'Approved.' };

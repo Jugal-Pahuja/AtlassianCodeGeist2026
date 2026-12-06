@@ -6,6 +6,9 @@
  */
 import { kvs } from '@forge/kvs';
 import { unique } from './util.js';
+import { enforceHardLocks } from './locks.js';
+import { normalizeTemplate } from './autopilot.js';
+import { normalizeIdentity } from './code.js';
 
 const CONFIG_KEY = 'config';
 
@@ -114,12 +117,34 @@ export const DEFAULT_CONFIG = {
 
   // F27 weekly leadership summary page in the Audit Room space.
   weeklySummary: true,
+
+  /* ------------------------- Change Autopilot ------------------------- */
+
+  // When on, every release is sorted into a lane (STANDARD / NORMAL /
+  // EMERGENCY) and NORMAL changes need a CAB member among the approvers.
+  changeAutopilot: false,
+  // Change Advisory Board members (accountIds).
+  cabMembers: [],
+  // Admin-approved standard-change templates a ticket can claim with the
+  // label `std-<id>`: [{ id, name, maxRisk: 'LOW' | 'MEDIUM', description }]
+  standardChanges: [],
+
+  /* --------------------------- Code evidence --------------------------- */
+
+  // Releases at or above this risk need VERIFIED code evidence (signed
+  // attestation) before anyone can approve. 'NEVER' = only when it arrives.
+  // Anything touching a protected code path always needs it.
+  codeEvidenceMinRisk: 'HIGH',
+  // Map code-hosting identities to Atlassian accounts:
+  // [{ accountId, name, ids: ['github:priya-dev', 'email:priya@bank.com'] }]
+  codeIdentities: [],
 };
 
 /** Read settings, filling any missing values from the defaults. */
 export async function getConfig() {
   const saved = (await kvs.get(CONFIG_KEY)) || {};
-  return { ...DEFAULT_CONFIG, ...saved };
+  // Hard locks are applied on every read, whatever is stored.
+  return enforceHardLocks({ ...DEFAULT_CONFIG, ...saved });
 }
 
 /** Save already-validated settings (used after F17 approval). */
@@ -149,7 +174,8 @@ export function normalizeConfig(input, current) {
     rubberStampSeconds: clampInt(input.rubberStampSeconds, 0, 86400, current.rubberStampSeconds),
     buddyMinApprovals: clampInt(input.buddyMinApprovals, 1, 100, current.buddyMinApprovals),
     buddyWindowDays: clampInt(input.buddyWindowDays, 1, 365, current.buddyWindowDays),
-    failClosed: typeof input.failClosed === 'boolean' ? input.failClosed : current.failClosed,
+    // Hard lock: fail-closed can never be switched off (see locks.js).
+    failClosed: true,
     demoMode: typeof input.demoMode === 'boolean' ? input.demoMode : current.demoMode,
     ignoredFields: Array.isArray(input.ignoredFields)
       ? input.ignoredFields.map((f) => String(f).trim()).filter(Boolean)
@@ -201,5 +227,24 @@ export function normalizeConfig(input, current) {
       : current.rulePageIds,
     agentOwners: list('agentOwners', (a) => isObj(a) && a.agentId && a.ownerId),
   });
-  return next;
+  // Change Autopilot. Templates are validated one by one; if ANY template is
+  // invalid the whole list is rejected, so a typo can't silently drop a rule.
+  const templates = Array.isArray(input.standardChanges) ? input.standardChanges.map(normalizeTemplate) : null;
+  const templateIds = templates ? templates.filter(Boolean).map((t) => t.id) : [];
+  Object.assign(next, {
+    changeAutopilot: bool('changeAutopilot'),
+    cabMembers: ids('cabMembers'),
+    standardChanges: templates && templates.every(Boolean) && new Set(templateIds).size === templateIds.length
+      ? templates
+      : current.standardChanges,
+  });
+  // Code evidence. Same all-or-nothing rule for the identity map.
+  const identities = Array.isArray(input.codeIdentities) ? input.codeIdentities.map(normalizeIdentity) : null;
+  Object.assign(next, {
+    codeEvidenceMinRisk: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'NEVER'].includes(String(input.codeEvidenceMinRisk || '').toUpperCase())
+      ? String(input.codeEvidenceMinRisk).toUpperCase()
+      : current.codeEvidenceMinRisk,
+    codeIdentities: identities && identities.every(Boolean) ? identities : current.codeIdentities,
+  });
+  return enforceHardLocks(next);
 }

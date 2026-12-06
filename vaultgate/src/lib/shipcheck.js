@@ -13,7 +13,7 @@
  * which a deploy pipeline calls right after it ships.
  */
 import { kvs } from '@forge/kvs';
-import { getReceiptsForIssue, deactivate } from './receipts.js';
+import { getReceiptsForIssue, deactivate, isReleaseReceipt } from './receipts.js';
 import { transitionState, getState } from './state.js';
 import { addAppComment, adf } from './jira.js';
 
@@ -62,7 +62,7 @@ export async function currentCommit(issueKey, text) {
  */
 export async function reportDeployment({ issueKey, commitId, environment, by }) {
   const sha = cleanSha(commitId);
-  const receipts = (await getReceiptsForIssue(issueKey)).filter((r) => r.kind !== 'CONFIG_CHANGE');
+  const receipts = (await getReceiptsForIssue(issueKey)).filter(isReleaseReceipt);
   const latest = receipts[receipts.length - 1];
   const state = await getState(issueKey);
   let verdict;

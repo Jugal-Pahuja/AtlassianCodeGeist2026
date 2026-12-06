@@ -14,10 +14,15 @@
 
 export const LEVELS = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 
+/** Every changed file we know of: AI-written changes + signed code attestations. */
+export function changedFiles(evidence) {
+  return [...(evidence.aiChanges || []).flatMap((c) => c.files || []), ...(evidence.codeFiles || [])];
+}
+
 /** Lower-case text used for keyword matching (ticket text + labels + components + AI-changed files). */
 function searchableText(evidence) {
   const root = evidence.root || {};
-  const files = (evidence.aiChanges || []).flatMap((c) => c.files || []);
+  const files = changedFiles(evidence);
   return [root.text, ...(root.labels || []), ...(root.components || []), ...files]
     .filter(Boolean).join('\n').toLowerCase();
 }
@@ -60,7 +65,7 @@ export function scoreRisk(evidence, config, incidents = {}, contractorInvolved =
   let level = score === 0 ? 'LOW' : score <= 2 ? 'MEDIUM' : score <= 4 ? 'HIGH' : 'CRITICAL';
 
   // A protected path can force a minimum level (e.g. card encryption = CRITICAL).
-  const files = (evidence.aiChanges || []).flatMap((c) => c.files || []);
+  const files = changedFiles(evidence);
   for (const p of matchProtectedPaths(files, config)) {
     if (LEVELS.indexOf(p.minRisk) > LEVELS.indexOf(level)) {
       level = p.minRisk;

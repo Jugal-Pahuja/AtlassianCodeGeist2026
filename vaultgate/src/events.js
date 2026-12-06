@@ -9,13 +9,13 @@
  *      linked spec edited after approval -> record drift with versions (F4).
  */
 import { getConfig } from './lib/config.js';
-import { appendReceipt, getActive, getReceipt, takePending, deactivate } from './lib/receipts.js';
+import { appendReceipt, getActive, getReceipt, peekPending, clearPending, deactivate, getGuardedStatuses, getReceiptsForIssue } from './lib/receipts.js';
 import { addDrift, transitionState, setState } from './lib/state.js';
 import { addAppComment, adf } from './lib/jira.js';
 import { unique } from './lib/util.js';
 import { kvs } from '@forge/kvs';
 import { ruleTagsFor } from './lib/packs.js';
-import { clearSignoffs, assess } from './lib/gate.js';
+import { clearSignoffs, assess, logBlock } from './lib/gate.js';
 import { markBreakGlassUsed } from './lib/breakglass.js';
 import { findApprovers, handoverNote } from './lib/approvers.js';
 
@@ -62,6 +62,13 @@ function buildReceipt(pending, event, config = {}) {
     tags: [...(ev.root.labels || []), ...(ev.root.components || [])], // F22 matching
     agents: ev.agents || [], // F26
     watchOnlyBlock: pending.watchOnlyBlock || null, // F16 watch-only mode
+    // Change Autopilot: the lane this release was approved in, and the
+    // timestamps for the lead-time metric.
+    lane: pending.lane || null,
+    createdAt: pending.createdAt || null,
+    // Which Jira changelog entry this receipt is for (stops a re-delivered
+    // event from being mistaken for a bypass).
+    changelogId: event.changelog?.id || null,
   };
   // F24: which rules/laws this receipt is evidence for.
   receipt.ruleTags = ruleTagsFor(receipt, config.activePacks);
@@ -69,7 +76,9 @@ function buildReceipt(pending, event, config = {}) {
 }
 
 async function handleApproval(event, config) {
-  const pending = await takePending(event.issue.id);
+  // Hard lock "no approval without a receipt": the snapshot is only cleared
+  // AFTER the receipt is safely written.
+  const pending = await peekPending(event.issue.id);
   if (!pending) return false;
   // Only the person the validator checked may complete this approval.
   if (event.atlassianId && pending.approverId !== event.atlassianId) {
@@ -77,6 +86,7 @@ async function handleApproval(event, config) {
     return false;
   }
   const receipt = await appendReceipt(buildReceipt(pending, event, config));
+  await clearPending(event.issue.id);
   const emergency = receipt.kind === 'BREAK_GLASS';
   const state = emergency ? 'TEMPORARY' : 'CLEARED';
   await setState(receipt.issueKey, {
@@ -106,6 +116,63 @@ async function handleApproval(event, config) {
     ...(receipt.approvedCommit ? [adf.paragraph(adf.text('Approved commit '), adf.code(receipt.approvedCommit.slice(0, 12)), adf.text(' — the deploy will be checked against it.'))] : []),
   ]);
   console.log(`VaultGate: receipt #${receipt.seq} written for ${receipt.issueKey}.`);
+  return true;
+}
+
+/**
+ * Hard lock "no silent approval": the ticket moved into a status that
+ * VaultGate guards, but no validator snapshot exists. That means the
+ * approval did NOT go through VaultGate (for example the validator was
+ * removed from the workflow, or a different transition was used).
+ *
+ * The bypass itself is written into the tamper-proof chain as a BYPASS
+ * record (so it can never be hidden), the ticket is flagged, and an alert
+ * comment is posted. Returns true when a bypass was recorded.
+ */
+async function detectBypass(event) {
+  const item = (event.changelog?.items || []).find((i) => i.fieldId === 'status' || i.field === 'status');
+  const toId = item?.to ? String(item.to) : null;
+  if (!toId) return false;
+  const guarded = await getGuardedStatuses();
+  if (!guarded.includes(toId)) return false;
+
+  // A re-delivered event for an approval we already recorded is not a bypass.
+  const changelogId = event.changelog?.id || null;
+  const existing = await getReceiptsForIssue(event.issue.key);
+  if (changelogId && existing.some((r) => r.changelogId === changelogId)) return false;
+
+  const at = event.eventCreatedDate || new Date().toISOString();
+  const receipt = await appendReceipt({
+    version: 1,
+    kind: 'BYPASS',
+    issueKey: event.issue.key,
+    issueId: event.issue.id,
+    projectKey: event.issue.fields?.project?.key || null,
+    summary: event.issue.fields?.summary || '',
+    approverId: event.atlassianId || null,
+    ownerId: null,
+    approvedAt: at,
+    transition: { from: item.fromString, to: item.toString, toId },
+    changelogId,
+    signoffs: [],
+    evidence: { involved: [], pages: [], issues: [] },
+    warnings: [],
+  }, { trackApproval: false });
+  await setState(event.issue.key, {
+    state: 'BYPASSED',
+    receiptSeq: receipt.seq,
+    drift: [],
+    history: [{ from: null, to: 'BYPASSED', at, note: `Bypass record #${receipt.seq}` }],
+  });
+  await logBlock({ issueKey: event.issue.key, projectKey: event.issue.fields?.project?.key || null, reason: 'BYPASS', approverId: event.atlassianId || null, at });
+  await addAppComment(event.issue.key, [
+    adf.paragraph(
+      adf.text('🚫 '), adf.bold('VaultGate: approved WITHOUT the VaultGate check.'), adf.text(' '),
+      ...(event.atlassianId ? [adf.mention(event.atlassianId)] : [adf.text('Someone')]),
+      adf.text(` moved this ticket to "${item.toString || 'an approval status'}" but VaultGate never checked it. This is recorded permanently as bypass record #${receipt.seq}. Ask a Jira admin to check the workflow.`),
+    ),
+  ]);
+  console.warn(`VaultGate: BYPASS on ${event.issue.key} (record #${receipt.seq}).`);
   return true;
 }
 
@@ -144,6 +211,8 @@ export async function onIssueUpdated(event) {
   if (statusChanged) {
     const approved = await handleApproval(event, config);
     if (approved) return;
+    // Hard lock: reached a guarded (approval) status without VaultGate?
+    if (await detectBypass(event)) return;
     // Moved to a "done" status while approved -> shipped; the approval is used up.
     if (event.issue.fields?.status?.statusCategory?.key === 'done') {
       const active = await getActive();

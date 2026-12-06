@@ -143,13 +143,14 @@ const action = (name, payload, accountId) => {
   return app[name](payload, { principal: accountId ? { accountId } : undefined });
 };
 
-const setConfig = (extra) => kvs.set('config', { fastLane: false, requirePromise: false, requireSecondAdmin: false, ...extra });
+// Code evidence is tested in autopilot.test.js; here it is never required.
+const setConfig = (extra) => kvs.set('config', { fastLane: false, requirePromise: false, requireSecondAdmin: false, codeEvidenceMinRisk: 'NEVER', ...extra });
 const comments = (key) => fake.site.comments.filter((c) => c.issueKey === key).map((c) => JSON.stringify(c.body));
 
 beforeEach(() => {
   kvs.store.clear();
   fakeGraph.calls.length = 0;
-  kvs.store.set('config', { fastLane: false, requirePromise: false, requireSecondAdmin: false });
+  kvs.store.set('config', { fastLane: false, requirePromise: false, requireSecondAdmin: false, codeEvidenceMinRisk: 'NEVER' });
   seedSite();
 });
 

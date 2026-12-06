@@ -37,7 +37,7 @@ export function traceIncident(incident, receipts, states, config, lookbackDays =
   const tags = new Set([...(incident.components || []), ...(incident.labels || [])].map((x) => String(x).toLowerCase()));
 
   return receipts
-    .filter((r) => r.kind !== 'CONFIG_CHANGE' && r.approvedAt >= since && r.approvedAt <= incidentAt.toISOString())
+    .filter((r) => r.kind !== 'CONFIG_CHANGE' && r.kind !== 'BYPASS' && r.approvedAt >= since && r.approvedAt <= incidentAt.toISOString())
     .map((r) => {
       const rAreas = (r.risk?.reasons || []).map((x) => (x.match(/^Touches (.+?) \(/) || [])[1]).filter(Boolean);
       const sharedAreas = rAreas.filter((a) => areas.has(a));

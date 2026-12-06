@@ -14,10 +14,11 @@
  *   - the issue panel draws as the chain map,
  *   - the receipt chain fingerprints at approval time.
  */
-import { getIssue, getChangelog, getRemoteLinks } from './jira.js';
+import { getIssue, getChangelog, getRemoteLinks, getIssueProperty } from './jira.js';
 import { describePage } from './confluence.js';
 import { kvs } from '@forge/kvs';
 import { collectAdfUrls, extractConfluencePageId, hashValue, adfToText } from './util.js';
+import { verifyAttestations, codeEvidence, getIntakeSecret, ATTESTATION_PROPERTY } from './code.js';
 
 const MAX_ISSUES = 25; // safety limits so a huge web of links can't time out the check
 const MAX_PAGES = 15;
@@ -280,6 +281,22 @@ ${adfToText(f.description)}`.slice(0, 20000),
     });
   }
 
+  // Code evidence: PR authors and commit authors from SIGNED attestations
+  // count as involved, exactly like the ticket and doc authors above.
+  // If the property can't be read, that is reported, never treated as "no problem".
+  let codeProperty = null;
+  try {
+    codeProperty = await getIssueProperty(root.key, ATTESTATION_PROPERTY);
+  } catch (error) {
+    warnings.push(`Could not read the code evidence on ${root.key} (${error.message}). Code authors were not checked.`);
+  }
+  const verified = verifyAttestations(codeProperty, root.key, codeProperty ? await getIntakeSecret() : null);
+  const code = codeEvidence(verified.valid, config.codeIdentities || [], verified.rejected);
+  for (const entry of code.involvement) {
+    const { accountId, ...rest } = entry;
+    add(accountId, { ...rest, hop: 0 });
+  }
+
   // F26 "AI agents count as people too": every agent/bot account in the chain
   // is linked to its human owner, and the OWNER counts as an author.
   const owners = new Map((config.agentOwners || []).map((a) => [a.agentId, a]));
@@ -318,8 +335,18 @@ ${adfToText(f.description)}`.slice(0, 20000),
     statusEnteredAt,
     issues,
     pages,
-    // Code (pull requests) will come from Teamwork Graph; see README.
-    code: { available: false, reason: 'Pull-request authors are not connected yet.' },
+    // Code: who wrote and who reviewed it, from signed attestations (code.js).
+    code: {
+      available: code.available,
+      reason: code.reason || null,
+      source: code.source || null,
+      prs: code.prs,
+      unmapped: code.unmapped,
+      findings: code.findings,
+      rejected: code.rejected,
+      latestMergeSha: code.latestMergeSha,
+    },
+    codeFiles: code.files,
     involvement,
     warnings,
   };

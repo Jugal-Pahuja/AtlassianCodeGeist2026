@@ -137,7 +137,8 @@ const action = (name, payload, accountId) => {
 };
 
 // Quorum 1 and no extra gates, so each test switches on only what it checks.
-const BASE = { fastLane: false, requirePromise: false, requireSecondAdmin: false, quorum: { LOW: 1, MEDIUM: 1, HIGH: 1, CRITICAL: 1 } };
+// Code evidence is tested in autopilot.test.js; here it is never required.
+const BASE = { fastLane: false, requirePromise: false, requireSecondAdmin: false, codeEvidenceMinRisk: 'NEVER', quorum: { LOW: 1, MEDIUM: 1, HIGH: 1, CRITICAL: 1 } };
 const setConfig = (extra) => kvs.set('config', { ...BASE, ...extra });
 const comments = (key) => fake.site.comments.filter((c) => c.issueKey === key).map((c) => JSON.stringify(c.body));
 

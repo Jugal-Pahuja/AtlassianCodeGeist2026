@@ -10,7 +10,7 @@
  * agent can read the page and discuss it.
  */
 import { kvs, WhereConditions } from '@forge/kvs';
-import { loadAllReceipts } from './receipts.js';
+import { loadAllReceipts, isReleaseReceipt } from './receipts.js';
 import { upsertPage } from './audit.js';
 
 /** All release states (state:<issueKey>). */
@@ -47,7 +47,7 @@ export function buildBoard({ receipts, blocks, overrides, deploys, states }, sin
     return rows.get(id);
   };
   const releaseAreas = {};
-  for (const r of receipts.filter((x) => x.kind !== 'CONFIG_CHANGE' && after(x.approvedAt))) {
+  for (const r of receipts.filter((x) => isReleaseReceipt(x) && after(x.approvedAt))) {
     row('team', projectOf(r.issueKey)).releases += 1;
     releaseAreas[r.issueKey] = areasOf(r);
     for (const a of areasOf(r)) row('system', a).releases += 1;
@@ -78,7 +78,7 @@ export function buildBoard({ receipts, blocks, overrides, deploys, states }, sin
     teams: list.filter((r) => r.dimension === 'team'),
     systems: list.filter((r) => r.dimension === 'system'),
     totals: {
-      releases: receipts.filter((x) => x.kind !== 'CONFIG_CHANGE' && after(x.approvedAt)).length,
+      releases: receipts.filter((x) => isReleaseReceipt(x) && after(x.approvedAt)).length,
       blocks: blocks.filter((x) => after(x.at)).length,
       overrides: reviewedOverrides.length,
       overridesReviewed: reviewedOverrides.filter((o) => o.reviewedAt).length,

@@ -153,6 +153,14 @@ const STATE_LOOK = {
   SHIPPED: { tone: 'neutral', title: 'Shipped', text: 'This release has gone live.' },
   TEMPORARY: { tone: 'warning', title: 'Emergency approval', text: 'Approved with an emergency override. A security review is due.' },
   MISMATCH: { tone: 'danger', title: 'Shipped code ≠ approved code', text: 'The code that went live is not the code that was approved.' },
+  BYPASSED: { tone: 'danger', title: 'Approved without VaultGate', text: 'This ticket reached an approval status without passing the VaultGate check. It is recorded permanently and must be re-approved.' },
+};
+
+// Change Autopilot lanes.
+const LANE_LOOK = {
+  STANDARD: { appearance: 'success', text: 'Standard change', detail: 'Verified standard change: an independent approver is enough, no CAB meeting needed.' },
+  NORMAL: { appearance: 'inprogress', text: 'Normal change · CAB', detail: 'Needs the usual independent approver(s) and a Change Advisory Board member among them.' },
+  EMERGENCY: { appearance: 'removed', text: 'Emergency', detail: 'An emergency override is active.' },
 };
 
 const BLOCK_LOOK = {
@@ -162,6 +170,8 @@ const BLOCK_LOOK = {
   FREEZE: { tone: 'warning', title: 'Release freeze in force' },
   PROMISE: { tone: 'warning', title: 'Sign the approver promise first' },
   AGENT: { tone: 'danger', title: 'AI agents cannot approve releases' },
+  CAB: { tone: 'info', title: 'Waiting for a CAB member' },
+  CODE: { tone: 'danger', title: 'Code evidence problem' },
 };
 
 // Icon and colour for the status card, per tone.
@@ -433,8 +443,12 @@ const Panel = () => {
   const approverList = suggestions || [];
 
   // 1. Status card: tone, headline and one sentence.
+  const autopilot = data.autopilot || { on: false };
+  const lane = autopilot.lane;
   let status;
-  if (receiptBroken) {
+  if (data.bypass) {
+    status = STATE_LOOK.BYPASSED;
+  } else if (receiptBroken) {
     status = { tone: 'danger', title: 'Approval record altered', text: 'This receipt no longer matches its fingerprint. Ask a Jira admin to check the chain.' };
   } else if (hasDrift) {
     status = STATE_LOOK.DRIFT;
@@ -456,7 +470,20 @@ const Panel = () => {
   // 2. Chain map tones.
   const docsTone = pageDrift.length ? 'bad' : !approved && viewerTouchedPage ? 'bad' : okPages.length ? 'ok' : 'neutral';
   const ticketTone = ticketDrift ? 'bad' : !approved && viewerTouchedTicket ? 'bad' : 'ok';
-  const codeTone = aiChanges.length || agentIds.size ? 'warn' : 'neutral';
+  // Code: from signed attestations (who wrote it, who reviewed it).
+  const code = evidence.code || {};
+  const prs = code.prs || [];
+  const viewerWroteCode = viewerHits.some((v) => v.refType === 'code');
+  let codeTone;
+  let codeStatus;
+  if ((code.rejected || []).length) { codeTone = 'bad'; codeStatus = 'Evidence failed check'; }
+  else if ((code.findings || []).length) { codeTone = 'bad'; codeStatus = 'Review not independent'; }
+  else if (viewerWroteCode && !approved) { codeTone = 'bad'; codeStatus = 'You wrote code'; }
+  else if (code.available && (code.unmapped || []).length) { codeTone = 'warn'; codeStatus = 'Unknown authors'; }
+  else if (code.available) { codeTone = 'ok'; codeStatus = 'Independent review'; }
+  else if (data.needsCode) { codeTone = 'bad'; codeStatus = 'Evidence required'; }
+  else if (aiChanges.length || agentIds.size) { codeTone = 'warn'; codeStatus = aiChanges.length ? 'AI-written' : 'AI agent'; }
+  else { codeTone = 'neutral'; codeStatus = 'No PR linked'; }
   const approverTone = receipt ? (receiptBroken ? 'bad' : state?.state === 'EXPIRED' ? 'warn' : 'ok') : viewerDecision.allowed ? 'ok' : 'bad';
 
   const docsStep = {
@@ -469,10 +496,12 @@ const Panel = () => {
   const codeStep = {
     glyph: 'code',
     title: 'Code',
-    detail: aiChanges.length
-      ? `Written with ${[...new Set(aiChanges.map((c) => c.tool || 'AI'))].join(', ')}`
-      : agentIds.size ? 'An AI agent worked on this' : (evidence.code?.reason || 'No pull request linked'),
-    status: aiChanges.length ? 'AI-written' : agentIds.size ? 'AI agent' : 'Not connected',
+    detail: prs.length
+      ? `${prs.slice(0, 2).map((p) => p.ref).join(', ')}${prs.length > 2 ? ` +${prs.length - 2}` : ''}`
+      : aiChanges.length
+        ? `Written with ${[...new Set(aiChanges.map((c) => c.tool || 'AI'))].join(', ')}`
+        : agentIds.size ? 'An AI agent worked on this' : (data.needsCode ? 'Signed code evidence is required for this risk level' : 'No signed pull-request evidence yet'),
+    status: codeStatus,
     tone: codeTone,
   };
   const ticketStep = {
@@ -696,6 +725,34 @@ const Panel = () => {
   /* ---- Readiness (F10 pre-check, F12 risk, quorum, F14 contractors) ---- */
   const readinessTab = (
     <Stack space="space.200">
+      {/* Change Autopilot lane */}
+      {autopilot.on && lane && LANE_LOOK[lane.lane] && (
+        <Box xcss={card}>
+          <Stack space="space.100">
+            <CardTitle extra={<Lozenge appearance={LANE_LOOK[lane.lane].appearance} isBold>{LANE_LOOK[lane.lane].text}</Lozenge>}>Change lane</CardTitle>
+            <Text>{LANE_LOOK[lane.lane].detail}</Text>
+            <RowList
+              items={(lane.reasons || []).map((r, i) => ({ key: `r${i}`, text: r }))}
+              render={(r) => (
+                <Inline space="space.100" alignBlock="center">
+                  <Icon glyph={lane.lane === 'STANDARD' ? 'check-circle' : 'info'} label="" size="small" color={lane.lane === 'STANDARD' ? 'color.icon.success' : 'color.icon.subtle'} />
+                  <Text>{r}</Text>
+                </Inline>
+              )}
+            />
+            {lane.lane === 'NORMAL' && (
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Icon glyph={autopilot.cabSigned ? 'check-circle' : 'people'} label="" size="small" color={autopilot.cabSigned ? 'color.icon.success' : 'color.icon.subtle'} />
+                {autopilot.cabMembers.length
+                  ? <Text>{autopilot.cabSigned ? 'A CAB member has signed off.' : 'Waiting for one of the CAB members:'}</Text>
+                  : <Text color="color.text.danger">No CAB members are configured, so this change cannot be approved yet (fail-closed).</Text>}
+                {!autopilot.cabSigned && autopilot.cabMembers.slice(0, 5).map((id) => <User key={id} accountId={id} />)}
+              </Inline>
+            )}
+            {lane.lane === 'NORMAL' && <Subtle size="small">Small, low-risk change? Ask an admin which standard-change label (std-…) applies and add it to the ticket.</Subtle>}
+          </Stack>
+        </Box>
+      )}
       {risk && (
         <Inline space="space.200" alignBlock="stretch">
           <Box xcss={halfCard}>
@@ -793,6 +850,60 @@ const Panel = () => {
         </Stack>
       </Box>
 
+      {/* Code evidence: pull requests from signed attestations */}
+      <Box xcss={card}>
+        <Stack space="space.100">
+          <CardTitle extra={<Badge>{prs.length}</Badge>}>Pull requests</CardTitle>
+          <Subtle size="small">{code.available ? 'From signed attestations your CI pipeline wrote to this ticket. Anything not signed with the VaultGate secret is refused.' : (data.needsCode ? 'This release needs signed code evidence before it can be approved. Your CI pipeline writes it to this ticket.' : 'No signed code evidence on this ticket yet. Your CI pipeline can write it here.')}</Subtle>
+          {(code.rejected || []).map((r, i) => (
+            <Inline key={`rj${i}`} space="space.100" alignBlock="start">
+              <Icon glyph="cross-circle" label="" size="small" color="color.icon.danger" />
+              <Text color="color.text.danger">{`Attestation ${r.index + 1} failed verification: ${r.reason}`}</Text>
+            </Inline>
+          ))}
+          {(code.findings || []).map((f, i) => (
+            <Inline key={`f${i}`} space="space.100" alignBlock="center">
+              <Icon glyph="cross-circle" label="" size="small" color="color.icon.danger" />
+              <Text color="color.text.danger">{f.text}</Text>
+            </Inline>
+          ))}
+          {(code.unmapped || []).length > 0 && (
+            <Inline space="space.100" alignBlock="center">
+              <Icon glyph="warning" label="" size="small" color="color.icon.warning" />
+              <Text>{`Not linked to a Jira user: ${code.unmapped.join(', ')}. Their independence can't be proven until an admin maps them.`}</Text>
+            </Inline>
+          )}
+          <RowList
+            items={prs.map((p) => ({ ...p, key: p.ref }))}
+            render={(p) => {
+              // Mapped people show as Jira users; unmapped ones by their code identity.
+              const who = (x) => (x.accountId ? <User key={x.accountId} accountId={x.accountId} /> : <Text key={x.label}>{x.label}</Text>);
+              return (
+                <Stack space="space.075">
+                  <Inline space="space.100" alignBlock="center" spread="space-between" shouldWrap>
+                    <Inline space="space.100" alignBlock="center">
+                      <Icon glyph="branch" label="" size="small" color="color.icon.subtle" />
+                      <Text weight="semibold">{p.ref}</Text>
+                      {p.title && <Subtle size="small">{p.title}</Subtle>}
+                    </Inline>
+                    <Inline space="space.075">
+                      <Lozenge appearance={p.state === 'MERGED' ? 'success' : p.state === 'OPEN' ? 'inprogress' : 'default'}>{p.state}</Lozenge>
+                      <Lozenge appearance={p.independentApprovals > 0 ? 'success' : 'removed'}>{`${p.independentApprovals} independent review${p.independentApprovals === 1 ? '' : 's'}`}</Lozenge>
+                    </Inline>
+                  </Inline>
+                  <Inline space="space.100" alignBlock="center" shouldWrap>
+                    <Subtle size="small">Author</Subtle>{who(p.author)}
+                    <Subtle size="small">{`· ${plural(p.commits, 'commit')} · Reviewed by`}</Subtle>
+                    {p.approvers.length ? p.approvers.map(who) : <Text>nobody</Text>}
+                  </Inline>
+                  {p.mergeSha && <Inline space="space.100" alignBlock="center"><Subtle size="small">Merged commit</Subtle><Code>{p.mergeSha.slice(0, 12)}</Code></Inline>}
+                </Stack>
+              );
+            }}
+          />
+        </Stack>
+      </Box>
+
       {receipt ? (
         <Box xcss={card}>
           <Stack space="space.150">
@@ -859,6 +970,7 @@ const Panel = () => {
             {data.fastLane && !receipt && <Lozenge appearance="success">Fast lane</Lozenge>}
             {data.freeze && <Lozenge appearance="removed">{`Freeze: ${data.freeze.name}`}</Lozenge>}
             {data.breakGlass && <Lozenge appearance="moved">Override active</Lozenge>}
+            {autopilot.on && lane && LANE_LOOK[lane.lane] && <Lozenge appearance={LANE_LOOK[lane.lane].appearance}>{LANE_LOOK[lane.lane].text}</Lozenge>}
             {data.watchOnly && <Lozenge appearance="default">Watch-only mode</Lozenge>}
             {receipt && <Subtle size="small">{`Receipt #${receipt.seq} · ${when(receipt.approvedAt)}`}</Subtle>}
           </Inline>
@@ -866,6 +978,14 @@ const Panel = () => {
       </Box>
 
       {/* 2. Alerts: only for things that really need attention. */}
+      {data.bypass && (
+        <SectionMessage appearance="error" title={`Bypass record #${data.bypass.seq}`}>
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            {data.bypass.by ? <User accountId={data.bypass.by} /> : <Text>Someone</Text>}
+            <Text>{`moved this ticket to "${data.bypass.to || 'an approval status'}" on ${when(data.bypass.at)} without the VaultGate check. Ask a Jira admin to check the workflow.`}</Text>
+          </Inline>
+        </SectionMessage>
+      )}
       {hasDrift && (
         <SectionMessage appearance="error" title="Changed after approval">
           <Stack space="space.100">

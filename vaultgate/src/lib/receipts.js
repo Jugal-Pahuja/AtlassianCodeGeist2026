@@ -26,6 +26,15 @@ import { hashValue, padSeq, unique } from './util.js';
 
 export const GENESIS = 'GENESIS';
 
+/**
+ * Is this receipt a real release approval? Settings changes (F17) and
+ * BYPASS alarms (an approval that skipped VaultGate) also live in the chain,
+ * but must never be counted as approved releases.
+ */
+export function isReleaseReceipt(r) {
+  return Boolean(r) && r.kind !== 'CONFIG_CHANGE' && r.kind !== 'BYPASS';
+}
+
 /** The part of a receipt that is fingerprinted (everything except `hash`). */
 function hashableBody(receipt) {
   const { hash, ...body } = receipt;
@@ -159,6 +168,33 @@ export async function takePending(issueId) {
   const pending = await kvs.get(`pending:${issueId}`);
   if (pending) await kvs.delete(`pending:${issueId}`);
   return pending;
+}
+
+/**
+ * Hard lock "no approval without a receipt": read the snapshot WITHOUT
+ * deleting it, write the receipt, and only then clear it. If writing the
+ * receipt fails, the snapshot is still there for the retry.
+ */
+export async function peekPending(issueId) {
+  return kvs.get(`pending:${issueId}`);
+}
+export async function clearPending(issueId) {
+  await kvs.delete(`pending:${issueId}`);
+}
+
+/**
+ * Statuses that VaultGate guards: every target status of a transition the
+ * validator has ever been asked about. A ticket arriving in one of these
+ * WITHOUT a validator snapshot skipped VaultGate (bypass detector).
+ */
+export async function markGuardedStatus(statusId) {
+  if (!statusId) return;
+  const id = String(statusId);
+  const list = (await kvs.get('guarded-statuses')) || [];
+  if (!list.includes(id)) await kvs.set('guarded-statuses', [...list, id]);
+}
+export async function getGuardedStatuses() {
+  return (await kvs.get('guarded-statuses')) || [];
 }
 
 /* ------------------------------------------------------------------ */

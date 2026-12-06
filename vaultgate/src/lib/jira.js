@@ -131,6 +131,14 @@ export async function countIssues(jql) {
   return (await res.json()).count || 0;
 }
 
+/** Read one issue property as the app. Returns its value, or null if it is not set. */
+export async function getIssueProperty(issueKeyOrId, propertyKey) {
+  const res = await asApp().requestJira(route`/rest/api/3/issue/${issueKeyOrId}/properties/${propertyKey}`, { headers: { Accept: 'application/json' } });
+  if (res.status === 404) return null;
+  await ensureOk(res, `Reading issue property ${propertyKey}`);
+  return (await res.json()).value ?? null;
+}
+
 /** Issues matching JQL (enhanced search). Returns [{ key, id, fields }]. */
 export async function searchIssues(jql, fields = ['summary'], maxResults = 50) {
   const res = await asApp().requestJira(route`/rest/api/3/search/jql`, {

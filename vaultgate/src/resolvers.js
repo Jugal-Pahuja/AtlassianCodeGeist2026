@@ -19,8 +19,14 @@ import { getConfig } from './lib/config.js';
 import { involvedPeople } from './lib/sod.js';
 import {
   getReceiptsForIssue, verifyReceiptList, getReceipt, loadAllReceipts, verifyChain,
-  computeReceiptHash, GENESIS, demoTamper, demoRestore,
+  computeReceiptHash, GENESIS, demoTamper, demoRestore, isReleaseReceipt,
 } from './lib/receipts.js';
+import { HARD_LOCKS } from './lib/locks.js';
+import { leadTimeStats, templateLabel } from './lib/autopilot.js';
+import { startCabScan, cabScanStep, getCabScan, publishCabAgenda } from './lib/cab.js';
+import { parseRequests, answerRequests, buildRequestPack, requestPageBody } from './lib/auditor.js';
+import { getIntakeSecret, setIntakeSecret, logSecretRotation, getSecretLog, PROVIDERS, ATTESTATION_PROPERTY } from './lib/code.js';
+import { randomBytes } from 'node:crypto';
 import { getState } from './lib/state.js';
 import { findBuddyRings, findRubberStamps, ringForPair } from './lib/insights.js';
 import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue } from './lib/jira.js';
@@ -98,7 +104,11 @@ resolver.define('getOverview', async ({ payload, context }) => {
   };
   const people = involvedPeople(evidence);
 
-  const receipts = await getReceiptsForIssue(issueKey);
+  // Release approvals only; a BYPASS record (approved without VaultGate) is
+  // reported separately so it can never look like a valid approval.
+  const issueRecords = await getReceiptsForIssue(issueKey);
+  const receipts = issueRecords.filter(isReleaseReceipt);
+  const bypassRecord = issueRecords.filter((r) => r.kind === 'BYPASS').at(-1) || null;
   const latest = receipts[receipts.length - 1] || null;
   const latestCheck = latest ? await verifySingleReceipt(latest) : null;
   const state = await getState(issueKey);
@@ -197,6 +207,21 @@ resolver.define('getOverview', async ({ payload, context }) => {
     approvedCommit: latest?.approvedCommit || null,
     state: state || null,
     liveDrift,
+    // Hard lock: approved without the VaultGate check.
+    bypass: bypassRecord && (!latest || bypassRecord.seq > latest.seq)
+      ? { seq: bypassRecord.seq, at: bypassRecord.approvedAt, by: bypassRecord.approverId, to: bypassRecord.transition?.to || null }
+      : null,
+    // Code evidence: is it required for this release?
+    needsCode: Boolean(a.needsCode),
+    // Change Autopilot.
+    autopilot: {
+      on: Boolean(config.changeAutopilot),
+      lane: a.lane,
+      templateLabel: a.lane?.template ? templateLabel(a.lane.template.id) : null,
+      cabMembers: config.cabMembers || [],
+      cabSigned: a.signoffs.some((s) => (config.cabMembers || []).includes(s.accountId)),
+      approvedLane: latest?.lane || null,
+    },
   };
 });
 
@@ -304,7 +329,96 @@ resolver.define('getAdmin', async ({ context }) => {
     radar: { alerts: (await getAlerts()).slice(-20).reverse(), drafts: (await getDrafts()).slice(-20).reverse() },
     ruleTags: allRuleTags(receipts),
     viewerId: context.accountId,
+    // Hard locks + Change Autopilot.
+    hardLocks: HARD_LOCKS,
+    autopilot: {
+      leadTime: leadTimeStats(receipts),
+      cabScan: await getCabScan(),
+      cabPage: await kvs.get('cab-page'),
+      bypasses: receipts.filter((r) => r.kind === 'BYPASS').slice(-20).reverse()
+        .map((r) => ({ seq: r.seq, issueKey: r.issueKey, at: r.approvedAt, by: r.approverId, to: r.transition?.to || null })),
+    },
+    auditorPage: await kvs.get('auditor-page'),
   };
+});
+
+/* --------------------------- Change Autopilot --------------------------- */
+
+resolver.define('cabStart', async ({ payload }) => {
+  await assertJiraAdmin();
+  return startCabScan(payload?.projectKey);
+});
+
+resolver.define('cabStep', async () => {
+  await assertJiraAdmin();
+  return cabScanStep(await getConfig());
+});
+
+resolver.define('cabPublish', async () => {
+  await assertJiraAdmin();
+  return publishCabAgenda((await getConfig()).auditSpaceKey);
+});
+
+/* ----------------------------- Code evidence ----------------------------- */
+
+/** How CI should deliver signed attestations, and whether a secret exists. */
+resolver.define('codeIntakeInfo', async () => {
+  await assertJiraAdmin();
+  return {
+    property: ATTESTATION_PROPERTY,
+    hasSecret: Boolean(await getIntakeSecret()),
+    providers: PROVIDERS,
+    rotations: (await getSecretLog()).slice(-10).reverse(),
+  };
+});
+
+/**
+ * Generate (or rotate) the signing secret. It is returned ONCE so the admin
+ * can put it in the CI system; VaultGate never shows it again. The old
+ * secret stops working immediately: attestations signed with it fail
+ * verification until CI sends them again.
+ */
+resolver.define('codeRotateSecret', async ({ context }) => {
+  await assertJiraAdmin();
+  const secret = randomBytes(32).toString('hex');
+  await setIntakeSecret(secret);
+  await logSecretRotation(context.accountId);
+  return { secret };
+});
+
+/* --------------------------- Auditor Autopilot --------------------------- */
+
+const MAX_CSV_CHARS = 100000;
+
+/** Parse + answer an auditor request list. Fixed rules only, no AI. */
+async function runAuditorRequests(payload) {
+  const csv = String(payload?.csv || '');
+  if (csv.length > MAX_CSV_CHARS) throw new Error(`The request list is too long (max ${MAX_CSV_CHARS} characters).`);
+  const parsed = parseRequests(csv);
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  const receipts = await loadAllReceipts();
+  const result = answerRequests(parsed.requests, receipts, { breakGlassLog: await getBreakGlassLog(), states: await loadStates() });
+  return { ok: true, result, receipts };
+}
+
+resolver.define('auditorAnswer', async ({ payload }) => {
+  await assertJiraAdmin();
+  const run = await runAuditorRequests(payload);
+  if (!run.ok) return run;
+  // The screen only needs the answers, not the full chain.
+  return { ok: true, totals: run.result.totals, chain: run.result.chain, answers: run.result.answers.map(({ receipts, ...a }) => ({ ...a, receipts: receipts.map(({ controls, ...r }) => r) })) };
+});
+
+resolver.define('auditorPublish', async ({ payload }) => {
+  await assertJiraAdmin();
+  const run = await runAuditorRequests(payload);
+  if (!run.ok) return run;
+  const name = String(payload?.name || '').trim().slice(0, 80) || `Audit request response ${new Date().toISOString().slice(0, 10)}`;
+  const pack = buildRequestPack(name, run.result, run.receipts);
+  const config = await getConfig();
+  const page = await upsertPage(config.auditSpaceKey, 'auditor-page', `VaultGate audit response: ${name}`, requestPageBody(name, run.result, pack.packFingerprint), name);
+  const attached = await attachJson(page.pageId, 'vaultgate-audit-response.json', pack);
+  return { ok: true, ...page, attached, packFingerprint: pack.packFingerprint, totals: run.result.totals };
 });
 
 /** F9: scorecard + audit pack (shown in the admin page, copyable). */

@@ -17,7 +17,7 @@
  */
 import { getConfig } from './lib/config.js';
 import { assess, decide, recordSignoff, enqueueFrozen, logBlock } from './lib/gate.js';
-import { savePending } from './lib/receipts.js';
+import { savePending, markGuardedStatus } from './lib/receipts.js';
 import { getUser } from './lib/jira.js';
 import { currentCommit } from './lib/shipcheck.js';
 
@@ -32,6 +32,11 @@ export async function validate(args) {
       return { result: false, errorMessage: 'VaultGate could not identify the ticket or the approver.' };
     }
 
+    // Hard lock "no approval without a receipt": remember which status this
+    // transition leads to, so the bypass detector (events.js) can spot a
+    // ticket that reaches it WITHOUT passing this check.
+    await markGuardedStatus(args.transition?.to?.id);
+
     const [a, approver] = await Promise.all([assess(issueKey, config, now), getUser(approverId)]);
     // F26: apps, bots and AI agents have an accountType other than "atlassian".
     const approverIsAgent = Boolean(approver?.accountType && approver.accountType !== 'atlassian');
@@ -40,7 +45,8 @@ export async function validate(args) {
     let watchOnlyBlock = null;
     if (!d.allowed) {
       if (d.recordSignoff) await recordSignoff(issueKey, a.evidence.root.contentHash, approverId, now);
-      if (d.reason !== 'QUORUM') {
+      // QUORUM and CAB are "wait for more sign-offs", not violations.
+      if (d.reason !== 'QUORUM' && d.reason !== 'CAB') {
         await logBlock({ issueKey, projectKey: a.evidence.root.projectKey, reason: d.reason, approverId, at: now.toISOString(), areas: a.risk.areas, watchOnly: config.watchOnly });
       }
       console.log(`VaultGate: ${d.reason} for ${approverId} on ${issueKey}${config.watchOnly ? ' (watch-only, not enforced)' : ''}.`);
@@ -66,12 +72,18 @@ export async function validate(args) {
       // F23: the promises signed by the approvers on record.
       promises: Object.fromEntries(Object.entries(a.promises || {}).filter(([id]) => (d.quorum ? d.quorum.people : [approverId]).includes(id))),
       // F19: which code is being approved.
-      approvedCommit: await currentCommit(issueKey, a.evidence.root.text),
+      approvedCommit: (await currentCommit(issueKey, a.evidence.root.text)) || a.evidence.code?.latestMergeSha || null,
       watchOnlyBlock,
+      // Change Autopilot lane, frozen into the receipt.
+      lane: a.lane ? { lane: a.lane.lane, templateId: a.lane.template?.id || null, reasons: a.lane.reasons, autopilot: Boolean(config.changeAutopilot) } : null,
+      // Lead-time metric: when the ticket was created.
+      createdAt: a.evidence.root.created || null,
     });
     return { result: true };
   } catch (error) {
     console.error(`VaultGate: check failed for ${issueKey}: ${error.message}`);
+    // Hard lock: config.failClosed is always true (locks.js). Only the
+    // explicit watch-only trial mode never refuses.
     if (config.failClosed && !config.watchOnly) {
       return {
         result: false,

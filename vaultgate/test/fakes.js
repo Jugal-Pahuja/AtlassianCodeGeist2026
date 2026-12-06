@@ -14,6 +14,11 @@ export function createKvs() {
     async get(key) { return clone(store.get(key)); },
     async set(key, value) { store.set(key, clone(value)); },
     async delete(key) { store.delete(key); },
+    // Encrypted secret storage (kvs.setSecret / getSecret) — kept separately.
+    secrets: new Map(),
+    async setSecret(key, value) { kvs.secrets.set(key, clone(value)); },
+    async getSecret(key) { return clone(kvs.secrets.get(key)); },
+    async deleteSecret(key) { kvs.secrets.delete(key); },
     query() {
       const state = { prefix: '', limit: 100, cursor: 0 };
       const q = {
@@ -105,6 +110,10 @@ export function createSite() {
     if ((m = p.match(/^\/rest\/api\/3\/issue\/([^/]+)\/comment$/)) && opts.method === 'POST') {
       site.comments.push({ issueKey: m[1], asUser, by: asUser ? site.currentUser : 'app', body: JSON.parse(opts.body).body });
       return json(201, {});
+    }
+    if ((m = p.match(/^\/rest\/api\/3\/issue\/([^/]+)\/properties\/([^/]+)$/)) && (!opts.method || opts.method === 'GET')) {
+      const value = site.properties[`${m[1]}:${m[2]}`];
+      return value === undefined ? json(404, {}) : json(200, { key: m[2], value });
     }
     if ((m = p.match(/^\/rest\/api\/3\/issue\/([^/]+)\/properties\/([^/]+)$/)) && opts.method === 'PUT') {
       site.properties[`${m[1]}:${m[2]}`] = JSON.parse(opts.body);

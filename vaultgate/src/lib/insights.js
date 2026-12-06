@@ -21,7 +21,7 @@ import { daysSince } from './util.js';
  * @returns {Array<{a, b, aApprovedB, bApprovedA, issues}>}
  */
 export function findBuddyRings(receipts, config, now = new Date()) {
-  const recent = receipts.filter((r) => r.kind !== 'CONFIG_CHANGE' && r.approvedAt && daysSince(r.approvedAt, now) <= config.buddyWindowDays);
+  const recent = receipts.filter((r) => r.kind !== 'CONFIG_CHANGE' && r.kind !== 'BYPASS' && r.approvedAt && daysSince(r.approvedAt, now) <= config.buddyWindowDays);
   const counts = new Map(); // "approver|owner" -> { n, issues }
   for (const r of recent) {
     if (!r.approverId || !r.ownerId || r.approverId === r.ownerId) continue;

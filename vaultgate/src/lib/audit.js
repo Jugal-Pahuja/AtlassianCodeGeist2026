@@ -14,7 +14,7 @@
  */
 import { kvs } from '@forge/kvs';
 import { asApp, route } from '@forge/api';
-import { verifyReceiptList } from './receipts.js';
+import { verifyReceiptList, isReleaseReceipt } from './receipts.js';
 import { sha256 } from './util.js';
 
 /** "2026-Q3" -> { from, to } ; anything else -> all time. */
@@ -39,7 +39,8 @@ export function buildScorecard(allReceipts, breakGlassLog, period) {
   const range = periodRange(period);
   const chain = verifyReceiptList(allReceipts);
   // Release approvals only; settings changes (F17) are counted separately.
-  const receipts = allReceipts.filter((r) => r.kind !== 'CONFIG_CHANGE' && inRange(r.approvedAt, range));
+  const receipts = allReceipts.filter((r) => isReleaseReceipt(r) && inRange(r.approvedAt, range));
+  const bypasses = allReceipts.filter((r) => r.kind === 'BYPASS' && inRange(r.approvedAt, range));
   const settingsChanges = allReceipts.filter((r) => r.kind === 'CONFIG_CHANGE' && inRange(r.approvedAt, range));
   const overrides = breakGlassLog.filter((e) => inRange(e.at, range));
   const normal = receipts.filter((r) => r.kind !== 'BREAK_GLASS');
@@ -55,6 +56,7 @@ export function buildScorecard(allReceipts, breakGlassLog, period) {
     { label: 'Checked by an independent person', value: `${pct}%`, ok: pct === 100 },
     { label: 'Emergency overrides', value: `${overrides.length} (${reviewed} reviewed)`, ok: reviewed === overrides.length },
     { label: 'Very fast approvals flagged', value: String(fast.length), ok: fast.length === 0 },
+    { label: 'Approvals that skipped VaultGate', value: String(bypasses.length), ok: bypasses.length === 0 },
     { label: 'Settings changes (two-admin, F17)', value: String(settingsChanges.length), ok: settingsChanges.every((r) => r.approverId !== r.ownerId) },
     { label: 'Receipt chain', value: chain.ok ? `Intact (${allReceipts.length} receipts)` : `BROKEN at #${chain.brokenAt}`, ok: chain.ok },
   ];
@@ -207,7 +209,7 @@ export async function publishAuditRoom(spaceKey, scorecard, pack) {
 export function pickSample(allReceipts, { size = 25, seed = '', tag = '', period = '' } = {}) {
   const range = periodRange(period);
   const pool = allReceipts
-    .filter((r) => r.kind !== 'CONFIG_CHANGE' && inRange(r.approvedAt, range))
+    .filter((r) => isReleaseReceipt(r) && inRange(r.approvedAt, range))
     .filter((r) => !tag || (r.ruleTags || []).includes(tag));
   const n = Math.max(1, Math.min(Number(size) || 25, 200));
   const picked = pool

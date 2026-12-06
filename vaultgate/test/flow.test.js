@@ -191,8 +191,12 @@ test('F1: fail-closed when the check itself breaks', async () => {
   const closed = await validate({ issue: { key: 'PAY-1', id: '10001' }, user: { accountId: 'rahul' } });
   assert.equal(closed.result, false);
   assert.match(closed.errorMessage, /fail-closed/);
+  // Hard lock: even if "failClosed: false" is stored (old version, manual
+  // edit, bug), VaultGate still refuses on error.
   await kvs.set('config', { failClosed: false });
-  assert.equal((await validate({ issue: { key: 'PAY-1', id: '10001' }, user: { accountId: 'rahul' } })).result, true);
+  const stillClosed = await validate({ issue: { key: 'PAY-1', id: '10001' }, user: { accountId: 'rahul' } });
+  assert.equal(stillClosed.result, false);
+  assert.match(stillClosed.errorMessage, /fail-closed/);
 });
 
 /* -------------------------------- F3 -------------------------------- */
