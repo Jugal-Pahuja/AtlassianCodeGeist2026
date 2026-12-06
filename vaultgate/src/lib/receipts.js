@@ -1,0 +1,185 @@
+/**
+ * F3 — Tamper-proof receipt chain ("like a bank passbook").
+ *
+ * Every approved release gets a receipt. Each receipt stores the fingerprint
+ * (SHA-256 hash) of the receipt before it, and its own fingerprint covers
+ * everything inside it — including that previous fingerprint. So:
+ *
+ *   receipt 1: hash1 = H(data1 + "GENESIS")
+ *   receipt 2: hash2 = H(data2 + hash1)
+ *   receipt 3: hash3 = H(data3 + hash2)
+ *
+ * Change one letter in receipt 2 and hash2 no longer matches its contents,
+ * and receipt 3's "previous" no longer matches either. `verifyChain` finds
+ * the first broken link.
+ *
+ * Storage layout (Forge KVS):
+ *   receipt:<seq>          the receipt itself (seq zero-padded so keys sort)
+ *   chain:head             { seq, hash } of the newest receipt
+ *   issue-receipts:<key>   [seq, ...] receipts for one Jira ticket
+ *   page-index:<pageId>    [issueKey, ...] tickets whose approval covers this page
+ *   active                 { [issueKey]: seq } approvals not yet shipped/expired
+ *   pending:<issueId>      validator snapshot waiting for the status change (10 min TTL)
+ */
+import { kvs, WhereConditions } from '@forge/kvs';
+import { hashValue, padSeq, unique } from './util.js';
+
+export const GENESIS = 'GENESIS';
+
+/** The part of a receipt that is fingerprinted (everything except `hash`). */
+function hashableBody(receipt) {
+  const { hash, ...body } = receipt;
+  return body;
+}
+
+/** Compute the fingerprint a receipt *should* have. Pure — used by tests too. */
+export function computeReceiptHash(receipt) {
+  return hashValue(hashableBody(receipt));
+}
+
+/**
+ * Check a list of receipts (sorted by seq) and report the first problem.
+ * Pure function so it can be unit tested without Forge.
+ */
+export function verifyReceiptList(receipts) {
+  let expectedPrev = GENESIS;
+  let expectedSeq = 1;
+  for (const receipt of receipts) {
+    if (receipt.seq !== expectedSeq) {
+      return { ok: false, brokenAt: expectedSeq, reason: `Receipt #${expectedSeq} is missing (found #${receipt.seq} instead). A receipt may have been deleted.` };
+    }
+    if (receipt.prevHash !== expectedPrev) {
+      return { ok: false, brokenAt: receipt.seq, reason: `Receipt #${receipt.seq} does not point to the real receipt before it. The chain was altered.` };
+    }
+    if (computeReceiptHash(receipt) !== receipt.hash) {
+      return { ok: false, brokenAt: receipt.seq, reason: `Receipt #${receipt.seq} (${receipt.issueKey}) was changed after it was written. Its contents no longer match its fingerprint.` };
+    }
+    expectedPrev = receipt.hash;
+    expectedSeq += 1;
+  }
+  return { ok: true, count: receipts.length, headHash: expectedPrev };
+}
+
+/** Load every receipt in order (follows KVS pagination). */
+export async function loadAllReceipts() {
+  const all = [];
+  let cursor;
+  for (let guard = 0; guard < 200; guard += 1) {
+    let query = kvs.query().where('key', WhereConditions.beginsWith('receipt:')).limit(100);
+    if (cursor) query = query.cursor(cursor);
+    const page = await query.getMany();
+    all.push(...page.results.map((r) => r.value));
+    cursor = page.nextCursor;
+    if (!cursor) break;
+  }
+  return all.sort((a, b) => a.seq - b.seq);
+}
+
+/** Verify the whole chain, and also that the stored head matches the last receipt. */
+export async function verifyChain() {
+  const receipts = await loadAllReceipts();
+  const result = verifyReceiptList(receipts);
+  if (!result.ok) return { ...result, count: receipts.length };
+  const head = await kvs.get('chain:head');
+  if (receipts.length && (!head || head.hash !== result.headHash || head.seq !== receipts.length)) {
+    return { ok: false, brokenAt: head?.seq, count: receipts.length, reason: 'The chain head does not match the newest receipt. Receipts may have been removed from the end.' };
+  }
+  return { ...result, verifiedAt: new Date().toISOString() };
+}
+
+export async function getReceipt(seq) {
+  return kvs.get(`receipt:${padSeq(seq)}`);
+}
+
+export async function getReceiptsForIssue(issueKey) {
+  const seqs = (await kvs.get(`issue-receipts:${issueKey}`)) || [];
+  const receipts = await Promise.all(seqs.map((seq) => getReceipt(seq)));
+  return receipts.filter(Boolean);
+}
+
+/**
+ * Append a new receipt to the chain.
+ *
+ * The receipt, the new head and all indexes are written in ONE KVS
+ * transaction, so a crash can never leave a half-written chain.
+ *
+ * Note: two approvals finishing in the same instant could race for the same
+ * sequence number. The verification step would expose that as a broken link,
+ * so it is detectable, never silent.
+ */
+export async function appendReceipt(data, { trackApproval = true } = {}) {
+  const head = (await kvs.get('chain:head')) || { seq: 0, hash: GENESIS };
+  const receipt = {
+    ...data,
+    seq: head.seq + 1,
+    prevHash: head.hash,
+    writtenAt: new Date().toISOString(),
+  };
+  receipt.hash = computeReceiptHash(receipt);
+
+  const issueSeqs = (await kvs.get(`issue-receipts:${receipt.issueKey}`)) || [];
+  const active = (await kvs.get('active')) || {};
+  // Settings-change receipts (F17) are not release approvals: don't track them for drift/expiry.
+  if (trackApproval) active[receipt.issueKey] = receipt.seq;
+
+  const pageIds = unique((receipt.evidence?.pages || []).filter((p) => p.ok).map((p) => p.id));
+  const pageIndexes = await Promise.all(pageIds.map(async (id) => ({ id, list: (await kvs.get(`page-index:${id}`)) || [] })));
+
+  let tx = kvs.transact()
+    .set(`receipt:${padSeq(receipt.seq)}`, receipt)
+    .set('chain:head', { seq: receipt.seq, hash: receipt.hash })
+    .set(`issue-receipts:${receipt.issueKey}`, [...issueSeqs, receipt.seq])
+    .set('active', active);
+  // KVS transactions allow 25 operations; we use 4 + one per page (max 15 pages).
+  for (const { id, list } of pageIndexes) {
+    tx = tx.set(`page-index:${id}`, unique([...list, receipt.issueKey]));
+  }
+  await tx.execute();
+  return receipt;
+}
+
+/** Mark an approval as no longer active (shipped or expired). */
+export async function deactivate(issueKey) {
+  const active = (await kvs.get('active')) || {};
+  if (!(issueKey in active)) return;
+  delete active[issueKey];
+  await kvs.set('active', active);
+}
+
+export async function getActive() {
+  return (await kvs.get('active')) || {};
+}
+
+/** Pending validator snapshot — bridges "validator said yes" and "status changed". */
+export async function savePending(issueId, snapshot) {
+  await kvs.set(`pending:${issueId}`, snapshot, { ttl: { unit: 'MINUTES', value: 10 } });
+}
+
+export async function takePending(issueId) {
+  const pending = await kvs.get(`pending:${issueId}`);
+  if (pending) await kvs.delete(`pending:${issueId}`);
+  return pending;
+}
+
+/* ------------------------------------------------------------------ */
+/* Demo-only helpers (admin page, only when demoMode is on).           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Simulate an insider secretly editing an old receipt (changes the approver
+ * name) WITHOUT recomputing hashes — exactly what a real tamper would look
+ * like. The original is kept so it can be restored.
+ */
+export async function demoTamper(seq) {
+  const receipt = await getReceipt(seq);
+  if (!receipt) throw new Error(`Receipt #${seq} not found.`);
+  await kvs.set(`demo-original:${padSeq(seq)}`, receipt);
+  await kvs.set(`receipt:${padSeq(seq)}`, { ...receipt, approverId: 'tampered-account', tamperedForDemo: true });
+}
+
+export async function demoRestore(seq) {
+  const original = await kvs.get(`demo-original:${padSeq(seq)}`);
+  if (!original) throw new Error(`No saved original for receipt #${seq}.`);
+  await kvs.set(`receipt:${padSeq(seq)}`, original);
+  await kvs.delete(`demo-original:${padSeq(seq)}`);
+}

@@ -1,0 +1,474 @@
+/**
+ * Backend for the two screens:
+ *   - Issue panel  (F5 chain map, F6 explain + fix-it, F4 drift diff)
+ *   - Admin page   (settings, chain verification, F2 insights, demo tamper)
+ *   Part C/D: replay scan (F16), two-admin settings (F17), rule packs + radar
+ *   (F18), shipped=approved (F19), access cleanup (F21), incident trace-back
+ *   (F22), approver promise (F23), sample picker (F24), risk board (F27).
+ *
+ * Every resolver that shows issue data first checks, AS THE USER, that they
+ * can see that issue. Only then does it use the app's permissions.
+ */
+import ResolverModule from '@forge/resolver';
+
+// @forge/resolver is a CommonJS package; depending on how the bundler wraps it,
+// the class arrives either directly or on `.default`. Accept both.
+const Resolver = ResolverModule.default || ResolverModule;
+import { diffLines } from 'diff';
+import { getConfig } from './lib/config.js';
+import { involvedPeople } from './lib/sod.js';
+import {
+  getReceiptsForIssue, verifyReceiptList, getReceipt, loadAllReceipts, verifyChain,
+  computeReceiptHash, GENESIS, demoTamper, demoRestore,
+} from './lib/receipts.js';
+import { getState } from './lib/state.js';
+import { findBuddyRings, findRubberStamps, ringForPair } from './lib/insights.js';
+import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue } from './lib/jira.js';
+import { kvs } from '@forge/kvs';
+import { assess, decide, signPromise, needsPromise, PROMISE_ITEMS } from './lib/gate.js';
+import { findApprovers, handoverNote } from './lib/approvers.js';
+import { invokeBreakGlass, getBreakGlassLog } from './lib/breakglass.js';
+import { breakGlassAllowed } from './lib/policy.js';
+import {
+  buildScorecard, buildAuditPack, publishAuditRoom, pickSample, buildSamplePack, allRuleTags, upsertPage, attachJson,
+} from './lib/audit.js';
+import { proposeChange, approveChange, rejectChange, getProposal } from './lib/governance.js';
+import { applyPack, removePack, listPacks } from './lib/packs.js';
+import { startReplay, replayStep, getReplay } from './lib/replay.js';
+import { scanProjectAccess, removeRole } from './lib/access.js';
+import { traceIncident, isIncident } from './lib/trace.js';
+import { buildBoard, loadBoardInputs, loadStates } from './lib/board.js';
+import { getDrafts, approveDraft, rejectDraft, getAlerts, markAlert } from './lib/radar.js';
+import { adfToText } from './lib/util.js';
+import { getPageText } from './lib/confluence.js';
+
+const resolver = new Resolver();
+
+/** Check one receipt in place: its own fingerprint, and its link to the one before. */
+async function verifySingleReceipt(receipt) {
+  const selfOk = computeReceiptHash(receipt) === receipt.hash;
+  let linkOk = true;
+  if (receipt.seq > 1) {
+    const prev = await getReceipt(receipt.seq - 1);
+    linkOk = Boolean(prev) && prev.hash === receipt.prevHash;
+  } else {
+    linkOk = receipt.prevHash === GENESIS;
+  }
+  return { ok: selfOk && linkOk, selfOk, linkOk };
+}
+
+/**
+ * Everything the issue panel needs in one call.
+ */
+/** F22: data for an incident ticket — recent releases that touched the same system. */
+async function incidentView(issue, config) {
+  const f = issue.fields || {};
+  const incident = {
+    text: `${f.summary || ''}\n${adfToText(f.description)}`,
+    labels: f.labels || [],
+    components: (f.components || []).map((c) => c.name),
+    created: f.created,
+  };
+  const trace = traceIncident(incident, await loadAllReceipts(), await loadStates(), config);
+  return { mode: 'incident', issueKey: issue.key, summary: f.summary, trace, attached: await kvs.get(`trace-attached:${issue.key}`) };
+}
+
+resolver.define('getOverview', async ({ payload, context }) => {
+  const issueKey = payload?.issueKey || context.extension?.issue?.key;
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+
+  // F22: outage tickets get the trace-back view instead of the release view.
+  const issue = await getIssue(issueKey);
+  if (isIncident({ projectKey: issue.fields?.project?.key, issueType: issue.fields?.issuetype?.name }, config)) {
+    return incidentView(issue, config);
+  }
+  const viewerId = context.accountId;
+
+  // One assessment (Part A + Part B rules), then the decision for the viewer.
+  const a = await assess(issueKey, config);
+  const evidence = a.evidence;
+  const gate = decide(a, viewerId, config);
+  const viewerDecision = {
+    allowed: gate.allowed,
+    reason: gate.reason,
+    message: gate.message,
+    violations: gate.sod?.violations || [],
+    warnings: gate.sod?.warnings || [],
+  };
+  const people = involvedPeople(evidence);
+
+  const receipts = await getReceiptsForIssue(issueKey);
+  const latest = receipts[receipts.length - 1] || null;
+  const latestCheck = latest ? await verifySingleReceipt(latest) : null;
+  const state = await getState(issueKey);
+
+  // Live drift: compare what's there now against what was approved.
+  const liveDrift = [];
+  if (latest && state?.state !== 'SHIPPED') {
+    for (const approved of latest.evidence.pages.filter((p) => p.ok)) {
+      const now = evidence.pages.find((p) => p.id === approved.id);
+      if (now?.ok && now.version > approved.version) {
+        liveDrift.push({ type: 'page', pageId: approved.id, title: approved.title, approvedVersion: approved.version, newVersion: now.version });
+      } else if (!now) {
+        liveDrift.push({ type: 'unlinked', pageId: approved.id, title: approved.title, approvedVersion: approved.version });
+      }
+    }
+    if (latest.evidence.ticket.contentHash !== evidence.root.contentHash) {
+      liveDrift.push({ type: 'ticket', summary: 'Ticket summary/description changed since approval' });
+    }
+  }
+
+  // Buddy-ring check for (viewer as approver, owner of this work).
+  const all = await loadAllReceipts();
+  const rings = findBuddyRings(all, config);
+  const ownerId = evidence.root.assigneeId || evidence.root.creatorId;
+  const viewerRing = ringForPair(rings, viewerId, ownerId);
+  const latestRing = latest ? ringForPair(rings, latest.approverId, latest.ownerId) : null;
+
+  // F11: ranked independent approvers (always shown: quorum may need several).
+  const needed = [
+    ...(a.risk.level === 'CRITICAL' ? [...config.securityApprovers, ...config.complianceApprovers] : []),
+    ...(a.needsSeniorLead ? config.seniorLeads : []),
+  ];
+  const suggestions = state?.state === 'CLEARED' ? [] : await findApprovers({
+    issueKey, evidence, config, rings, excludeIds: [viewerId, ...a.signoffs.map((x) => x.accountId)], needed,
+  });
+
+  return {
+    issueKey,
+    viewerId,
+    config: { depth: config.depth, expiryDays: config.expiryDays },
+    evidence: {
+      root: evidence.root,
+      issues: evidence.issues,
+      pages: evidence.pages,
+      code: evidence.code,
+      statusEnteredAt: evidence.statusEnteredAt,
+    },
+    people,
+    viewerDecision,
+    viewerRing,
+    suggestions,
+    receipt: latest ? {
+      seq: latest.seq,
+      hash: latest.hash,
+      prevHash: latest.prevHash,
+      approverId: latest.approverId,
+      approvedAt: latest.approvedAt,
+      pages: latest.evidence.pages,
+      warnings: latest.warnings,
+      check: latestCheck,
+      ring: latestRing,
+      kind: latest.kind || 'NORMAL',
+      signoffs: latest.signoffs || [latest.approverId],
+      risk: latest.risk || null,
+      breakGlass: latest.breakGlass || null,
+      ruleTags: latest.ruleTags || [],
+      approvedCommit: latest.approvedCommit || null,
+      promises: latest.promises || {},
+      watchOnlyBlock: latest.watchOnlyBlock || null,
+    } : null,
+    receiptCount: receipts.length,
+    // Part B
+    risk: a.risk,
+    precheck: a.precheck,
+    freeze: a.freeze,
+    signoffs: a.signoffs,
+    contractors: a.contractors,
+    needsSeniorLead: a.needsSeniorLead,
+    aiChanges: evidence.aiChanges || [],
+    breakGlass: a.breakGlass,
+    breakGlassAvailable: breakGlassAllowed(config, viewerId),
+    fastLane: a.precheck.green && a.risk.level !== 'CRITICAL',
+    fastLanePinged: await kvs.get(`fastlane:${issueKey}`),
+    handover: handoverNote(evidence, a.risk, a.precheck),
+    // Part C/D
+    mode: 'release',
+    watchOnly: config.watchOnly,
+    promise: {
+      needed: needsPromise(a, config),
+      items: PROMISE_ITEMS,
+      signedByViewer: Boolean(a.promises?.[viewerId]),
+      signedBy: Object.keys(a.promises || {}),
+    },
+    agents: evidence.agents || [],
+    deploys: ((await kvs.get('deploy-log')) || []).filter((d) => d.issueKey === issueKey).slice(-3),
+    approvedCommit: latest?.approvedCommit || null,
+    state: state || null,
+    liveDrift,
+  };
+});
+
+/** Before/after text diff for a linked page (F4). */
+resolver.define('getDiff', async ({ payload }) => {
+  const { issueKey, pageId, fromVersion, toVersion } = payload;
+  await assertUserCanViewIssue(issueKey);
+  // Only allow diffs of pages that this ticket's receipt actually covers.
+  const receipts = await getReceiptsForIssue(issueKey);
+  const covered = receipts.some((r) => r.evidence.pages.some((p) => p.id === String(pageId)));
+  if (!covered) throw new Error('That page is not part of this ticket\'s approval.');
+
+  const [before, after] = await Promise.all([getPageText(pageId, fromVersion), getPageText(pageId, toVersion)]);
+  const parts = diffLines(before.text + '\n', after.text + '\n');
+  const lines = [];
+  for (const part of parts) {
+    const kind = part.added ? 'added' : part.removed ? 'removed' : 'same';
+    for (const line of part.value.split('\n').filter((l) => l.length)) lines.push({ kind, text: line });
+  }
+  // Keep unchanged lines only around changes so the diff stays short.
+  const keep = new Set();
+  lines.forEach((l, i) => {
+    if (l.kind !== 'same') for (let j = Math.max(0, i - 2); j <= Math.min(lines.length - 1, i + 2); j += 1) keep.add(j);
+  });
+  return {
+    title: after.title,
+    fromVersion,
+    toVersion,
+    lines: lines.filter((_, i) => keep.has(i)).slice(0, 200),
+    added: lines.filter((l) => l.kind === 'added').length,
+    removed: lines.filter((l) => l.kind === 'removed').length,
+  };
+});
+
+/** F6 fix-it: ask an independent person to approve (posts a comment as the user). */
+resolver.define('requestApproval', async ({ payload, context }) => {
+  const { issueKey, accountId } = payload;
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const a = await assess(issueKey, config);
+  const evidence = a.evidence;
+  // Re-check on the server: never trust the UI's list.
+  if (evidence.involvement.some((i) => i.accountId === accountId)) {
+    throw new Error('That person was involved in this work, so they cannot approve it.');
+  }
+  if ((config.contractors || []).includes(accountId)) {
+    throw new Error('That person is a contractor and cannot approve releases.');
+  }
+  await addUserComment(issueKey, [
+    adf.paragraph(
+      adf.mention(accountId),
+      adf.text(' could you review and approve this release? VaultGate confirmed you were not involved in the ticket or its linked docs, so you are an independent approver. '),
+      adf.text('(Requested by '), adf.mention(context.accountId), adf.text(')'),
+    ),
+    // F11 handover note so the approver knows what to look at.
+    ...handoverNote(evidence, a.risk, a.precheck).split('\n').map((line) => adf.paragraph(adf.text(line))),
+  ]);
+  return { ok: true };
+});
+
+/** F7: emergency override (reason or incident required; see lib/breakglass.js). */
+resolver.define('breakGlass', async ({ payload, context }) => {
+  const { issueKey, reason, incidentKey } = payload || {};
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const token = await invokeBreakGlass({ issueKey, accountId: context.accountId, reason, incidentKey, config });
+  return { ok: true, reviewKey: token.reviewKey, expiresAt: token.expiresAt, deadline: token.deadline };
+});
+
+/* --------------------------------- Admin --------------------------------- */
+
+resolver.define('getAdmin', async ({ context }) => {
+  await assertJiraAdmin();
+  const config = await getConfig();
+  const receipts = await loadAllReceipts();
+  const verification = verifyReceiptList(receipts);
+  const head = await verifyChain();
+  return {
+    config,
+    verification: verification.ok ? head : verification,
+    receipts: receipts.slice(-50).reverse().map((r) => ({
+      seq: r.seq,
+      issueKey: r.issueKey,
+      summary: r.summary,
+      approverId: r.approverId,
+      ownerId: r.ownerId,
+      approvedAt: r.approvedAt,
+      hash: r.hash,
+      warnings: (r.warnings || []).map((w) => w.title),
+      tamperedForDemo: Boolean(r.tamperedForDemo),
+      kind: r.kind || 'NORMAL',
+      ruleTags: r.ruleTags || [],
+      changes: r.kind === 'CONFIG_CHANGE' ? (r.changes || []).map((c) => c.key) : undefined,
+    })),
+    rings: findBuddyRings(receipts, config),
+    rubberStamps: findRubberStamps(receipts),
+    breakGlass: (await getBreakGlassLog()).slice(-50).reverse(),
+    freezeQueue: (await kvs.get('freeze-queue')) || {},
+    twg: { connected: Boolean(await kvs.get('twg-connection')), lastPublish: await kvs.get('twg-last-publish') },
+    auditPage: await kvs.get('audit-page'),
+    // Part C/D
+    proposal: await getProposal(),
+    packs: listPacks(config.activePacks),
+    replay: await getReplay(),
+    radar: { alerts: (await getAlerts()).slice(-20).reverse(), drafts: (await getDrafts()).slice(-20).reverse() },
+    ruleTags: allRuleTags(receipts),
+    viewerId: context.accountId,
+  };
+});
+
+/** F9: scorecard + audit pack (shown in the admin page, copyable). */
+resolver.define('getAudit', async ({ payload }) => {
+  await assertJiraAdmin();
+  const receipts = await loadAllReceipts();
+  const log = await getBreakGlassLog();
+  const scorecard = buildScorecard(receipts, log, payload?.period);
+  return { scorecard, pack: JSON.stringify(buildAuditPack(receipts, log, scorecard), null, 2) };
+});
+
+/** F9: publish the scorecard page (+ attached pack) to Confluence. */
+resolver.define('publishAudit', async ({ payload }) => {
+  await assertJiraAdmin();
+  const config = await getConfig();
+  const receipts = await loadAllReceipts();
+  const log = await getBreakGlassLog();
+  const scorecard = buildScorecard(receipts, log, payload?.period);
+  return publishAuditRoom(config.auditSpaceKey, scorecard, buildAuditPack(receipts, log, scorecard));
+});
+
+/** F17: settings are PROPOSED; a second admin must approve (see lib/governance.js). */
+resolver.define('saveSettings', async ({ payload, context }) => {
+  await assertJiraAdmin();
+  return proposeChange(payload || {}, context.accountId, 'Settings change');
+});
+
+resolver.define('approveSettings', async ({ payload, context }) => {
+  await assertJiraAdmin();
+  return approveChange(payload?.id, context.accountId);
+});
+
+resolver.define('rejectSettings', async ({ payload }) => {
+  await assertJiraAdmin();
+  return rejectChange(payload?.id);
+});
+
+/** F18: one-click rule packs (also a proposed settings change). */
+resolver.define('setPack', async ({ payload, context }) => {
+  await assertJiraAdmin();
+  const config = await getConfig();
+  const next = payload?.on ? applyPack(config, payload.packId) : removePack(config, payload.packId);
+  return proposeChange(next, context.accountId, `${payload?.on ? 'Switch on' : 'Switch off'} rule pack ${payload.packId}`);
+});
+
+/** F18: rule change radar — approve/reject task drafts; acknowledge alerts. */
+resolver.define('approveDraft', async ({ payload, context }) => {
+  await assertJiraAdmin();
+  return approveDraft(payload?.id, context.accountId);
+});
+
+resolver.define('rejectDraft', async ({ payload, context }) => {
+  await assertJiraAdmin();
+  return rejectDraft(payload?.id, context.accountId);
+});
+
+resolver.define('markAlert', async ({ payload }) => {
+  await assertJiraAdmin();
+  return markAlert(String(payload?.pageId), Number(payload?.version), payload?.status === 'DONE' ? 'DONE' : 'SEEN');
+});
+
+/** F16: replay scan, run in small steps by the admin page. */
+resolver.define('replayStart', async ({ payload }) => {
+  await assertJiraAdmin();
+  return startReplay(90, payload?.projectKey || '');
+});
+
+resolver.define('replayStep', async () => {
+  await assertJiraAdmin();
+  return replayStep(await getConfig());
+});
+
+/** F21: access cleanup. */
+resolver.define('accessScan', async ({ payload }) => {
+  await assertJiraAdmin();
+  return scanProjectAccess(payload?.projectKey, await getConfig());
+});
+
+resolver.define('accessRemove', async ({ payload, context }) => {
+  await assertJiraAdmin();
+  const { projectKey, roleId, accountId } = payload || {};
+  await removeRole(projectKey, roleId, accountId);
+  const log = (await kvs.get('access-log')) || [];
+  log.push({ projectKey, roleId, accountId, removedBy: context.accountId, at: new Date().toISOString() });
+  await kvs.set('access-log', log.slice(-500));
+  return { removed: true };
+});
+
+/** F24: repeatable random sample + proof pack for auditors. */
+resolver.define('getSample', async ({ payload }) => {
+  await assertJiraAdmin();
+  const receipts = await loadAllReceipts();
+  const sample = pickSample(receipts, payload || {});
+  const pack = buildSamplePack(receipts, sample);
+  return {
+    population: sample.population,
+    size: sample.size,
+    rows: sample.receipts.map((r) => ({ seq: r.seq, issueKey: r.issueKey, summary: r.summary, approvedAt: r.approvedAt, ruleTags: r.ruleTags || [] })),
+    pack: JSON.stringify(pack, null, 2),
+  };
+});
+
+resolver.define('publishSample', async ({ payload }) => {
+  await assertJiraAdmin();
+  const config = await getConfig();
+  const receipts = await loadAllReceipts();
+  const sample = pickSample(receipts, payload || {});
+  const pack = buildSamplePack(receipts, sample);
+  const body = `<p>${sample.size} of ${sample.population} releases sampled. Seed: <code>${String(sample.seed).replace(/[<&>]/g, '')}</code>. `
+    + `Rule tag: ${sample.tag ? String(sample.tag).replace(/[<&>]/g, '') : 'any'}. Period: ${sample.period}.</p><p>Proof pack attached (vaultgate-sample-pack.json).</p>`;
+  const page = await upsertPage(config.auditSpaceKey, 'sample-page', 'VaultGate audit sample', body, `Sample seed ${sample.seed}`);
+  return { ...page, attached: await attachJson(page.pageId, 'vaultgate-sample-pack.json', pack) };
+});
+
+/** F27: leadership risk board. */
+resolver.define('getBoard', async ({ payload }) => {
+  await assertJiraAdmin();
+  const days = Number(payload?.days) || 30;
+  return {
+    ...buildBoard(await loadBoardInputs(), new Date(Date.now() - days * 86400000).toISOString()),
+    days,
+    weeklyLast: await kvs.get('weekly-last'),
+  };
+});
+
+/** F23: the approver signs the promise (panel checklist). */
+resolver.define('signPromise', async ({ payload, context }) => {
+  const { issueKey, answers } = payload || {};
+  await assertUserCanViewIssue(issueKey);
+  const a = await assess(issueKey, await getConfig());
+  await signPromise(issueKey, a.evidence.root.contentHash, context.accountId, answers);
+  return { signed: true };
+});
+
+/** F22: attach the trace-back to the incident as a comment. */
+resolver.define('attachTrace', async ({ payload, context }) => {
+  const { issueKey } = payload || {};
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const view = await incidentView(await getIssue(issueKey), config);
+  const lines = view.trace.length
+    ? view.trace.map((t) => adf.paragraph(adf.bold(`${t.issueKey}`), adf.text(` — ${t.summary} · receipt #${t.receipt} · approved ${t.approvedAt.slice(0, 16).replace('T', ' ')} · risk ${t.risk || '—'}`
+      + `${t.specs.length ? ` · specs ${t.specs.join(', ')}` : ''}${t.warnings.length ? ` · warnings: ${t.warnings.join(', ')}` : ''}`
+      + `${t.changedAfterApproval.length ? ` · CHANGED AFTER APPROVAL: ${t.changedAfterApproval.join('; ')}` : ''} (${t.why.join(', ')})`)))
+    : [adf.paragraph(adf.text('No recent VaultGate-approved release matches this incident.'))];
+  await addAppComment(issueKey, [
+    adf.paragraph(adf.text('🔎 '), adf.bold('VaultGate incident trace-back'), adf.text(' — recent releases touching the same system (attached by '), adf.mention(context.accountId), adf.text('):')),
+    ...lines,
+  ]);
+  await kvs.set(`trace-attached:${issueKey}`, { at: new Date().toISOString(), by: context.accountId });
+  return { attached: true, count: view.trace.length };
+});
+
+resolver.define('demoTamper', async ({ payload }) => {
+  await assertJiraAdmin();
+  if (!(await getConfig()).demoMode) throw new Error('Turn on demo mode first.');
+  await demoTamper(Number(payload.seq));
+  return verifyChain();
+});
+
+resolver.define('demoRestore', async ({ payload }) => {
+  await assertJiraAdmin();
+  await demoRestore(Number(payload.seq));
+  return verifyChain();
+});
+
+export const handler = resolver.getDefinitions();

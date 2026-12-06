@@ -1,0 +1,12 @@
+/**
+ * Entry point: every function referenced from manifest.yml is exported here.
+ */
+export { handler } from './resolvers.js';
+export { validate } from './validator.js';
+export { onIssueUpdated, onPageUpdated } from './events.js';
+export { sweep, unfreeze, hourly, weekly } from './scheduled.js';
+export { onConnectionChange } from './lib/twg.js';
+export {
+  checkRelease, getBankRules, registerAiChange, findApproversAction, auditSummary, searchReceiptsAction,
+  canIApprove, registerCommitAction, reportDeploymentAction, findAffectedReleasesAction, draftRuleTasksAction, pickAuditSampleAction,
+} from './actions.js';

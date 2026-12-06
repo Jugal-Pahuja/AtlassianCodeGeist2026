@@ -1,0 +1,753 @@
+/**
+ * VaultGate admin page (UI Kit) — Jira settings → Apps → VaultGate.
+ *
+ *  Tab 1 "Receipt chain": verify the whole chain (F3), list receipts,
+ *        demo-only tamper / restore buttons.
+ *  Tab 2 "Patterns":      buddy rings and rubber stamps (F2).
+ *  Tab 3 "Audit Room":    F9 scorecard, Confluence page, audit pack;
+ *                         F7 break-glass log; F13 freeze queue; F15 Teamwork Graph status.
+ *  Part C/D tabs: Replay scan (F16), Rules & radar (F18), Access cleanup (F21),
+ *  Auditor sample (F24), Risk board (F27). Settings changes need a second
+ *  admin (F17). "Runs on Atlassian" badge (F29).
+ *  Tab "Settings":      Part A thresholds + Part B rules (people lists,
+ *                         risk areas, freeze calendar, protected code paths).
+ */
+import React, { useEffect, useState } from 'react';
+import ForgeReconciler, {
+  Stack, Inline, Text, Heading, Lozenge, SectionMessage, User, Button, LoadingButton,
+  Spinner, DynamicTable, Code, Tabs, TabList, Tab, TabPanel, Toggle, Textfield, Label, Tooltip,
+  UserPicker, TextArea, CodeBlock, Link, HelperMessage, Box, xcss, Select, Tag, TagGroup,
+} from '@forge/react';
+import { invoke } from '@forge/bridge';
+
+const when = (iso) => (iso ? new Date(iso).toLocaleString() : '—');
+
+// Settings edited as JSON text (lists of objects).
+const JSON_FIELDS = ['riskAreas', 'freezeWindows', 'freezeMonthDays', 'protectedPaths', 'agentOwners'];
+// Settings edited as a list of people.
+const PEOPLE_FIELDS = [
+  ['contractors', 'Contractors / vendors (can never approve)'],
+  ['seniorLeads', 'Senior full-time leads (must co-sign contractor work on sensitive code)'],
+  ['securityApprovers', 'Security approvers (one needed for CRITICAL releases)'],
+  ['complianceApprovers', 'Compliance approvers (one needed for CRITICAL releases)'],
+];
+
+const cardStyle = xcss({ padding: 'space.150', borderRadius: 'radius.medium', borderWidth: 'border.width', borderStyle: 'solid', borderColor: 'color.border' });
+
+/** Turn saved config into editable form values. */
+const toForm = (config) => ({
+  ...config,
+  ignoredFields: (config.ignoredFields || []).join(', '),
+  rulePageIds: (config.rulePageIds || []).join(', '),
+  ...Object.fromEntries(JSON_FIELDS.map((k) => [k, JSON.stringify(config[k] || [], null, 2)])),
+  bhStart: config.businessHours?.start,
+  bhEnd: config.businessHours?.end,
+  ...Object.fromEntries(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((l) => [`q${l}`, config.quorum?.[l]])),
+});
+
+const HEAT = { GREEN: 'success', YELLOW: 'inprogress', ORANGE: 'moved', RED: 'removed' };
+
+/** F27 heat-map table for teams or systems. */
+const HeatTable = ({ rows, label }) => (
+  <DynamicTable
+    head={{ cells: [{ key: 'n', content: label }, { key: 'r', content: 'Releases' }, { key: 'b', content: 'Blocked' }, { key: 'o', content: 'Overrides' }, { key: 'd', content: 'Changed after approval' }, { key: 'm', content: 'Shipped ≠ approved' }, { key: 'h', content: 'Heat' }] }}
+    rows={(rows || []).map((r) => ({
+      key: r.name,
+      cells: [
+        { key: 'n', content: <Text weight="bold">{r.name}</Text> },
+        { key: 'r', content: <Text>{String(r.releases)}</Text> },
+        { key: 'b', content: <Text>{String(r.blocks)}</Text> },
+        { key: 'o', content: <Text>{String(r.overrides)}</Text> },
+        { key: 'd', content: <Text>{String(r.drift)}</Text> },
+        { key: 'm', content: <Text>{String(r.mismatches)}</Text> },
+        { key: 'h', content: <Lozenge appearance={HEAT[r.heat]} isBold>{r.heat}</Lozenge> },
+      ],
+    }))}
+    emptyView={<Text>Nothing yet.</Text>}
+  />
+);
+
+const Admin = () => {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [busySeq, setBusySeq] = useState(null);
+  // F9 audit room
+  const [period, setPeriod] = useState('');
+  const [audit, setAudit] = useState(null);
+  const [auditBusy, setAuditBusy] = useState(null);
+  const [published, setPublished] = useState(null);
+  const [showPack, setShowPack] = useState(false);
+  // Part C/D
+  const [busy, setBusy] = useState(null);
+  const [replay, setReplay] = useState(null);
+  const [replayProject, setReplayProject] = useState('');
+  const [accessProject, setAccessProject] = useState('');
+  const [access, setAccess] = useState(null);
+  const [removed, setRemoved] = useState({});
+  const [sampleForm, setSampleForm] = useState({ size: '25', seed: '', tag: '', period: '' });
+  const [sample, setSample] = useState(null);
+  const [samplePublished, setSamplePublished] = useState(null);
+  const [board, setBoard] = useState(null);
+  const [savedMsg, setSavedMsg] = useState('');
+
+  const load = () => {
+    setError(null);
+    invoke('getAdmin')
+      .then((d) => {
+        setData(d);
+        setForm(toForm(d.config));
+        setReplay(d.replay);
+      })
+      .catch((e) => setError(e.message || String(e)));
+  };
+  useEffect(load, []);
+
+  const save = async () => {
+    setSaving(true);
+    setSaved(false);
+    try {
+      // JSON lists: refuse to save if one is not valid JSON (so nothing is silently dropped).
+      const parsed = {};
+      for (const key of JSON_FIELDS) {
+        try {
+          parsed[key] = JSON.parse(form[key] || '[]');
+        } catch (e) {
+          throw new Error(`"${key}" is not valid JSON: ${e.message}`);
+        }
+      }
+      const res = await invoke('saveSettings', {
+        ...form,
+        ...parsed,
+        ignoredFields: String(form.ignoredFields || '').split(',').map((s) => s.trim()).filter(Boolean),
+        rulePageIds: String(form.rulePageIds || '').split(/[,\s]+/).map((s) => s.trim()).filter(Boolean),
+        businessHours: { start: form.bhStart, end: form.bhEnd },
+        quorum: { LOW: form.qLOW, MEDIUM: form.qMEDIUM, HIGH: form.qHIGH, CRITICAL: form.qCRITICAL },
+      });
+      setSavedMsg(res?.nothingChanged ? 'Nothing changed' : res?.applied ? 'Saved' : 'Proposed — a second Jira admin must approve');
+      setSaved(true);
+      load();
+    } catch (e) {
+      setError(e.message || String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const demo = async (action, seq) => {
+    setBusySeq(seq);
+    try {
+      await invoke(action, { seq });
+      load();
+    } catch (e) {
+      setError(e.message || String(e));
+    } finally {
+      setBusySeq(null);
+    }
+  };
+
+  const loadAudit = async () => {
+    setAuditBusy('load');
+    try {
+      setAudit(await invoke('getAudit', { period }));
+    } catch (e) {
+      setError(e.message || String(e));
+    } finally {
+      setAuditBusy(null);
+    }
+  };
+
+  const publish = async () => {
+    setAuditBusy('publish');
+    try {
+      setPublished(await invoke('publishAudit', { period }));
+    } catch (e) {
+      setError(e.message || String(e));
+    } finally {
+      setAuditBusy(null);
+    }
+  };
+
+  /** Generic call helper for the Part C/D buttons. */
+  const run = async (tag, fn) => {
+    setBusy(tag);
+    setError(null);
+    try {
+      return await fn();
+    } catch (e) {
+      setError(e.message || String(e));
+      return null;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // F16: start, then keep stepping until done (small steps keep each call short).
+  const runReplay = () => run('replay', async () => {
+    let r = await invoke('replayStart', { projectKey: replayProject });
+    setReplay(r);
+    for (let i = 0; i < 40 && r && !r.done; i += 1) {
+      r = await invoke('replayStep');
+      setReplay(r);
+    }
+  });
+
+  if (error && !data) {
+    return <SectionMessage appearance="error" title="VaultGate admin could not load"><Text>{error}</Text></SectionMessage>;
+  }
+  if (!data || !form) return <Spinner label="Loading VaultGate" />;
+
+  const v = data.verification;
+  const receiptRows = (data.receipts || []).map((r) => ({
+    key: String(r.seq),
+    cells: [
+      { key: 'seq', content: <Text>#{r.seq}</Text> },
+      { key: 'issue', content: <Text>{`${r.issueKey} — ${r.summary || ''}`}</Text> },
+      { key: 'approver', content: <User accountId={r.approverId} /> },
+      { key: 'when', content: <Text size="small">{when(r.approvedAt)}</Text> },
+      { key: 'hash', content: <Tooltip content={r.hash}><Code>{`${r.hash.slice(0, 10)}…`}</Code></Tooltip> },
+      { key: 'flags', content: r.kind === 'CONFIG_CHANGE' ? <Lozenge appearance="new">Settings change</Lozenge> : (r.warnings || []).length ? <Lozenge appearance="moved">{r.warnings[0]}</Lozenge> : <Text>—</Text> },
+      ...(data.config.demoMode ? [{
+        key: 'demo',
+        content: r.tamperedForDemo
+          ? <LoadingButton spacing="compact" isLoading={busySeq === r.seq} onClick={() => demo('demoRestore', r.seq)}>Restore</LoadingButton>
+          : <LoadingButton spacing="compact" appearance="warning" isLoading={busySeq === r.seq} onClick={() => demo('demoTamper', r.seq)}>Tamper</LoadingButton>,
+      }] : []),
+    ],
+  }));
+
+  const head = {
+    cells: [
+      { key: 'seq', content: '#' },
+      { key: 'issue', content: 'Release' },
+      { key: 'approver', content: 'Approver' },
+      { key: 'when', content: 'Approved' },
+      { key: 'hash', content: 'Fingerprint' },
+      { key: 'flags', content: 'Flags' },
+      ...(data.config.demoMode ? [{ key: 'demo', content: 'Demo' }] : []),
+    ],
+  };
+
+  const num = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+  const flip = (key) => () => setForm({ ...form, [key]: !form[key] });
+  const field = (key, label, type) => (
+    <Stack space="space.050">
+      <Label labelFor={key}>{label}</Label>
+      <Textfield id={key} type={type} value={form[key] ?? ''} onChange={num(key)} />
+    </Stack>
+  );
+
+  const glassRows = (data.breakGlass || []).map((g, i) => ({
+    key: `${g.issueKey}-${i}`,
+    cells: [
+      { key: 'r', content: <Text>{g.issueKey}</Text> },
+      { key: 'who', content: <User accountId={g.accountId} /> },
+      { key: 'why', content: <Text size="small">{g.reason || g.incidentKey || '—'}</Text> },
+      { key: 'rev', content: <Text>{g.reviewKey}</Text> },
+      {
+        key: 'st',
+        content: g.reviewedAt
+          ? <Lozenge appearance="success">Reviewed</Lozenge>
+          : g.escalated ? <Lozenge appearance="removed">Overdue</Lozenge> : <Lozenge appearance="moved">{`Due ${when(g.deadline)}`}</Lozenge>,
+      },
+    ],
+  }));
+
+  return (
+    <Stack space="space.200">
+      <Heading as="h2" size="large">VaultGate</Heading>
+      <Inline space="space.100" alignBlock="center">
+        <Lozenge appearance="new">Runs on Atlassian</Lozenge>
+        <Text size="small">Built on Forge: receipts, settings and logs stay in your Atlassian cloud. No outside servers, no outside AI.</Text>
+        {data.config.watchOnly && <Lozenge appearance="moved" isBold>Watch-only mode</Lozenge>}
+      </Inline>
+      {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
+
+      {/* F17: pending settings change */}
+      {data.proposal && (
+        <SectionMessage appearance="warning" title={`Settings change waiting for a second admin: ${data.proposal.label}`}>
+          <Stack space="space.100">
+            <Inline space="space.050" alignBlock="center"><Text>Proposed by</Text><User accountId={data.proposal.proposedBy} /><Text>{when(data.proposal.at)}</Text></Inline>
+            {(data.proposal.text || []).map((t, i) => <Text key={i} size="small">{`• ${t}`}</Text>)}
+            <Inline space="space.100">
+              <LoadingButton appearance="primary" isLoading={busy === 'approve'} isDisabled={data.proposal.proposedBy === data.viewerId}
+                onClick={() => run('approve', async () => { await invoke('approveSettings', { id: data.proposal.id }); load(); })}>Approve change</LoadingButton>
+              <LoadingButton isLoading={busy === 'reject'} onClick={() => run('reject', async () => { await invoke('rejectSettings', { id: data.proposal.id }); load(); })}>Reject</LoadingButton>
+            </Inline>
+            {data.proposal.proposedBy === data.viewerId && <HelperMessage>You proposed this change, so a different Jira admin must approve it.</HelperMessage>}
+          </Stack>
+        </SectionMessage>
+      )}
+
+      <Tabs id="vaultgate-admin">
+        <TabList>
+          <Tab>Receipt chain</Tab>
+          <Tab>Patterns</Tab>
+          <Tab>Audit Room</Tab>
+          <Tab>Replay scan</Tab>
+          <Tab>Rules & radar</Tab>
+          <Tab>Access cleanup</Tab>
+          <Tab>Auditor sample</Tab>
+          <Tab>Risk board</Tab>
+          <Tab>Settings</Tab>
+        </TabList>
+
+        <TabPanel>
+          <Stack space="space.200">
+            {v.ok ? (
+              <SectionMessage appearance="success" title={`Chain intact — ${v.count || 0} receipt${v.count === 1 ? '' : 's'} verified`}>
+                <Text>Every receipt matches its fingerprint and points to the real receipt before it. Checked {when(v.verifiedAt)}.</Text>
+              </SectionMessage>
+            ) : (
+              <SectionMessage appearance="error" title={`Tampering detected at receipt #${v.brokenAt}`}>
+                <Text>{v.reason}</Text>
+              </SectionMessage>
+            )}
+            <Inline space="space.100"><Button onClick={load}>Verify again</Button></Inline>
+            <DynamicTable head={head} rows={receiptRows} rowsPerPage={20} emptyView={<Text>No approvals yet. Add the VaultGate validator to an approval transition to start.</Text>} />
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">Buddy approvals</Heading>
+            {(data.rings || []).length === 0
+              ? <Text>No pairs of people are approving each other's work repeatedly.</Text>
+              : (data.rings || []).map((ring, i) => (
+                <SectionMessage key={i} appearance="warning" title="Possible buddy ring">
+                  <Stack space="space.100">
+                    <Inline space="space.100" alignBlock="center"><User accountId={ring.a} /><Text>{`approved`}</Text><User accountId={ring.b} /><Text>{`${ring.aApprovedB} times, and the other way ${ring.bApprovedA} times.`}</Text></Inline>
+                    <Text size="small">{`Releases: ${ring.issues.join(', ')}`}</Text>
+                  </Stack>
+                </SectionMessage>
+              ))}
+            <Heading as="h3" size="small">Rubber stamps</Heading>
+            {(data.rubberStamps || []).length === 0
+              ? <Text>No suspiciously fast approvals.</Text>
+              : (
+                <DynamicTable
+                  head={{ cells: [{ key: 'r', content: 'Release' }, { key: 'a', content: 'Approver' }, { key: 's', content: 'Approved after' }] }}
+                  rows={(data.rubberStamps || []).map((r) => ({
+                    key: String(r.seq),
+                    cells: [
+                      { key: 'r', content: <Text>{`${r.issueKey} (receipt #${r.seq})`}</Text> },
+                      { key: 'a', content: <User accountId={r.approverId} /> },
+                      { key: 's', content: <Lozenge appearance="moved">{`${r.seconds}s`}</Lozenge> },
+                    ],
+                  }))}
+                />
+              )}
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">Audit scorecard</Heading>
+            <Inline space="space.100" alignBlock="end" shouldWrap>
+              <Stack space="space.050">
+                <Label labelFor="period">Quarter (e.g. 2026-Q4, empty = all time)</Label>
+                <Textfield id="period" value={period} onChange={(e) => setPeriod(e.target.value)} />
+              </Stack>
+              <LoadingButton isLoading={auditBusy === 'load'} onClick={loadAudit}>Show scorecard</LoadingButton>
+              <LoadingButton appearance="primary" isLoading={auditBusy === 'publish'} onClick={publish}>Publish Audit Room to Confluence</LoadingButton>
+            </Inline>
+            {!data.config.auditSpaceKey && <HelperMessage>Set the Audit Room Confluence space key in Settings to publish.</HelperMessage>}
+            {published && (
+              <SectionMessage appearance="success" title="Audit Room published">
+                <Stack space="space.050">
+                  {published.url ? <Link href={published.url} openNewTab>Open the Audit Room page</Link> : <Text>{`Page ${published.pageId}`}</Text>}
+                  <Text>{published.attached ? 'The audit pack is attached to the page for download.' : 'The page was published, but attaching the audit pack failed — copy it below instead.'}</Text>
+                </Stack>
+              </SectionMessage>
+            )}
+            {!published && data.auditPage?.url && <Link href={data.auditPage.url} openNewTab>{`Last published Audit Room (${when(data.auditPage.publishedAt)})`}</Link>}
+            {audit && (
+              <Stack space="space.150">
+                <SectionMessage appearance={audit.scorecard.green ? 'success' : 'error'} title={`${audit.scorecard.period}: ${audit.scorecard.green ? 'all controls green' : 'needs attention'}`}>
+                  <Text>{audit.scorecard.headline}</Text>
+                </SectionMessage>
+                <Inline space="space.150" shouldWrap>
+                  {audit.scorecard.lines.map((l) => (
+                    <Box key={l.label} xcss={cardStyle}>
+                      <Stack space="space.050">
+                        <Text size="small">{l.label}</Text>
+                        <Text weight="bold">{l.value}</Text>
+                        <Lozenge appearance={l.ok ? 'success' : 'removed'}>{l.ok ? 'OK' : 'Check'}</Lozenge>
+                      </Stack>
+                    </Box>
+                  ))}
+                </Inline>
+                <Text size="small">{`By risk: ${Object.entries(audit.scorecard.byRisk).map(([k, n]) => `${k} ${n}`).join(' · ')}`}</Text>
+                <Inline space="space.100">
+                  <Button onClick={() => setShowPack(!showPack)}>{showPack ? 'Hide audit pack' : 'Show audit pack (JSON)'}</Button>
+                </Inline>
+                {showPack && (
+                  <Stack space="space.050">
+                    <Text size="small">Save this as vaultgate-audit-pack.json. Auditors verify it offline with tools/verify-audit-pack.mjs — no Atlassian access needed.</Text>
+                    <CodeBlock language="json" text={audit.pack} />
+                  </Stack>
+                )}
+              </Stack>
+            )}
+
+            <Heading as="h3" size="small">Emergency overrides (break-glass)</Heading>
+            <DynamicTable
+              head={{ cells: [{ key: 'r', content: 'Release' }, { key: 'who', content: 'By' }, { key: 'why', content: 'Reason' }, { key: 'rev', content: 'Review ticket' }, { key: 'st', content: 'Review' }] }}
+              rows={glassRows}
+              emptyView={<Text>No emergency overrides.</Text>}
+            />
+
+            <Heading as="h3" size="small">Freeze queue</Heading>
+            {Object.keys(data.freezeQueue || {}).length === 0
+              ? <Text>Nobody is waiting for a freeze to end.</Text>
+              : Object.entries(data.freezeQueue).map(([key, q]) => <Text key={key}>{`${key}: ${q.people.length} approver(s) waiting since ${when(q.since)} (${q.freeze})`}</Text>)}
+
+            <Heading as="h3" size="small">Teamwork Graph (status everywhere)</Heading>
+            {data.twg?.connected
+              ? <Text>{`Connected. Release statuses are published to Teamwork Graph${data.twg.lastPublish ? ` — last: ${data.twg.lastPublish.issueKey} at ${when(data.twg.lastPublish.at)}` : ''}.`}</Text>
+              : <Text>Not connected yet. In Atlassian Administration → Apps → Connected apps → VaultGate → Connections, click Connect on "VaultGate Release Status".</Text>}
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">Replay scan — what would VaultGate have caught?</Heading>
+            <Text>Looks back over releases finished in the last 90 days and checks each one against today's rules: self-approved, docs edited after approval, approved within seconds.</Text>
+            <Inline space="space.100" alignBlock="end">
+              <Stack space="space.050">
+                <Label labelFor="replayProject">Project key (empty = all projects)</Label>
+                <Textfield id="replayProject" value={replayProject} onChange={(e) => setReplayProject(e.target.value)} />
+              </Stack>
+              <LoadingButton appearance="primary" isLoading={busy === 'replay'} onClick={runReplay}>Run replay scan</LoadingButton>
+            </Inline>
+            {replay && (
+              <Stack space="space.150">
+                <SectionMessage appearance={replay.summary?.wouldHaveBlocked ? 'warning' : 'success'} title={replay.summary?.headline || 'Replay scan'}>
+                  <Text>{`${replay.summary?.scanned || 0} checked · ${replay.summary?.rubberStamps || 0} rubber stamp(s)`}</Text>
+                  <Text size="small">{replay.done ? `Finished · started ${when(replay.startedAt)}` : `${replay.remaining} release(s) still to check — the hourly job continues in the background.`}</Text>
+                </SectionMessage>
+                <DynamicTable
+                  head={{ cells: [{ key: 'k', content: 'Release' }, { key: 'w', content: 'Approved by' }, { key: 'f', content: 'Finding' }] }}
+                  rows={(replay.items || []).map((it) => ({
+                    key: it.issueKey,
+                    cells: [
+                      { key: 'k', content: <Text>{`${it.issueKey} — ${it.summary || ''}`}</Text> },
+                      { key: 'w', content: it.approverId ? <User accountId={it.approverId} /> : <Text>—</Text> },
+                      {
+                        key: 'f',
+                        content: (
+                          <Stack space="space.025">
+                            {it.selfApproved && <Lozenge appearance="removed">Would be blocked: self-approved</Lozenge>}
+                            {it.docsEditedAfter > 0 && <Lozenge appearance="moved">{`${it.docsEditedAfter} doc edit(s) after approval`}</Lozenge>}
+                            {it.rubberStamp && <Lozenge appearance="moved">Rubber stamp</Lozenge>}
+                            {!it.selfApproved && !it.docsEditedAfter && !it.rubberStamp && <Lozenge appearance="success">Clean</Lozenge>}
+                            {(it.why || []).map((w, i) => <Text key={i} size="small">{w}</Text>)}
+                          </Stack>
+                        ),
+                      },
+                    ],
+                  }))}
+                  rowsPerPage={20}
+                  emptyView={<Text>No approved releases found in that window.</Text>}
+                />
+              </Stack>
+            )}
+            <Heading as="h3" size="small">Watch-only mode</Heading>
+            <Text>Turn on "Watch-only" in Settings to let VaultGate record what it WOULD block for a few weeks before it starts enforcing.</Text>
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">Rule packs</Heading>
+            <Text>One click switches on the rules a regulator expects. Each switch is a settings change, so a second admin must approve it.</Text>
+            {(data.packs || []).map((pk) => (
+              <Box key={pk.id} xcss={cardStyle}>
+                <Inline space="space.150" alignBlock="center" spread="space-between">
+                  <Stack space="space.050">
+                    <Inline space="space.100" alignBlock="center"><Text weight="bold">{pk.name}</Text>{pk.active && <Lozenge appearance="success">On</Lozenge>}</Inline>
+                    <Text size="small">{pk.summary}</Text>
+                  </Stack>
+                  <LoadingButton isLoading={busy === `pack-${pk.id}`} appearance={pk.active ? 'default' : 'primary'}
+                    onClick={() => run(`pack-${pk.id}`, async () => { await invoke('setPack', { packId: pk.id, on: !pk.active }); load(); })}>
+                    {pk.active ? 'Switch off' : 'Switch on'}
+                  </LoadingButton>
+                </Inline>
+              </Box>
+            ))}
+
+            <Heading as="h3" size="small">Rule Change Radar</Heading>
+            <Text>When a watched Confluence rule page changes, it shows up here. Ask the VaultGate Rovo agent to break the change into to-dos; its drafts wait below for your approval.</Text>
+            {(data.radar?.alerts || []).length === 0 && <Text size="small">No rule page changes yet. Add page ids under Settings → Rule pages to watch.</Text>}
+            {(data.radar?.alerts || []).map((a) => (
+              <Inline key={`${a.pageId}-${a.version}`} space="space.100" alignBlock="center" shouldWrap>
+                <Lozenge appearance={a.status === 'NEW' ? 'removed' : a.status === 'DONE' ? 'success' : 'moved'}>{a.status}</Lozenge>
+                <Text>{`"${a.title}" changed to v${a.version} · ${when(a.at)}`}</Text>
+                {a.status !== 'DONE' && <Button spacing="compact" onClick={() => run('alert', async () => { await invoke('markAlert', { pageId: a.pageId, version: a.version, status: 'DONE' }); load(); })}>Mark handled</Button>}
+              </Inline>
+            ))}
+            <Heading as="h4" size="xsmall">Task drafts</Heading>
+            {(data.radar?.drafts || []).length === 0 && <Text size="small">No drafts.</Text>}
+            {(data.radar?.drafts || []).map((d) => (
+              <Box key={d.id} xcss={cardStyle}>
+                <Stack space="space.075">
+                  <Inline space="space.100" alignBlock="center">
+                    <Text weight="bold">{d.title}</Text>
+                    <Lozenge appearance={d.status === 'DRAFT' ? 'inprogress' : d.status === 'APPROVED' ? 'success' : 'default'}>{d.status}</Lozenge>
+                    <Text size="small">{`→ ${d.projectKey}`}</Text>
+                  </Inline>
+                  {d.todos.map((t, i) => <Text key={i} size="small">{`• ${t}`}</Text>)}
+                  {d.affected.length > 0 && <Text size="small">{`Affected releases: ${d.affected.join(', ')}`}</Text>}
+                  {d.created && <Text size="small">{`Created: ${d.created.join(', ')}`}</Text>}
+                  {d.status === 'DRAFT' && (
+                    <Inline space="space.100">
+                      <LoadingButton appearance="primary" spacing="compact" isLoading={busy === `d-${d.id}`} onClick={() => run(`d-${d.id}`, async () => { await invoke('approveDraft', { id: d.id }); load(); })}>Approve and create tasks</LoadingButton>
+                      <Button spacing="compact" onClick={() => run('rej', async () => { await invoke('rejectDraft', { id: d.id }); load(); })}>Reject</Button>
+                    </Inline>
+                  )}
+                </Stack>
+              </Box>
+            ))}
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">Access cleanup</Heading>
+            <Text>{`Finds people who hold a role on a project but are deactivated or have done no work there in ${data.config.accessInactiveDays} days. Fewer people with approval power = smaller risk.`}</Text>
+            <Inline space="space.100" alignBlock="end">
+              <Stack space="space.050">
+                <Label labelFor="accessProject">Project key</Label>
+                <Textfield id="accessProject" value={accessProject} onChange={(e) => setAccessProject(e.target.value)} />
+              </Stack>
+              <LoadingButton appearance="primary" isLoading={busy === 'access'} onClick={() => run('access', async () => { setRemoved({}); setAccess(await invoke('accessScan', { projectKey: accessProject })); })}>Scan</LoadingButton>
+            </Inline>
+            {access && (
+              <Stack space="space.100">
+                <Text size="small">{`${access.checked} people checked in ${access.projectKey} · ${access.findings.length} to review`}</Text>
+                <DynamicTable
+                  head={{ cells: [{ key: 'p', content: 'Person' }, { key: 'w', content: 'Why' }, { key: 'r', content: 'Roles' }] }}
+                  rows={access.findings.map((f) => ({
+                    key: f.accountId,
+                    cells: [
+                      { key: 'p', content: <User accountId={f.accountId} /> },
+                      { key: 'w', content: <Text size="small">{f.reason}</Text> },
+                      {
+                        key: 'r',
+                        content: (
+                          <Inline space="space.050" shouldWrap>
+                            {f.roles.map((role) => (removed[`${f.accountId}:${role.id}`]
+                              ? <Lozenge key={role.id} appearance="success">{`${role.name} removed`}</Lozenge>
+                              : (
+                                <LoadingButton key={role.id} spacing="compact" appearance="warning" isLoading={busy === `${f.accountId}:${role.id}`}
+                                  onClick={() => run(`${f.accountId}:${role.id}`, async () => {
+                                    await invoke('accessRemove', { projectKey: access.projectKey, roleId: role.id, accountId: f.accountId });
+                                    setRemoved((x) => ({ ...x, [`${f.accountId}:${role.id}`]: true }));
+                                  })}
+                                >
+                                  {`Remove from ${role.name}`}
+                                </LoadingButton>
+                              )))}
+                          </Inline>
+                        ),
+                      },
+                    ],
+                  }))}
+                  emptyView={<Text>Everyone with a role is active. Nothing to clean up.</Text>}
+                />
+              </Stack>
+            )}
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">Auditor sample picker</Heading>
+            <Text>Picks a fair random sample the auditor can repeat: the same seed always gives the same releases.</Text>
+            <Inline space="space.150" alignBlock="end" shouldWrap>
+              <Stack space="space.050"><Label labelFor="sSize">Sample size</Label><Textfield id="sSize" type="number" value={sampleForm.size} onChange={(e) => setSampleForm({ ...sampleForm, size: e.target.value })} /></Stack>
+              <Stack space="space.050"><Label labelFor="sSeed">Seed (auditor picks)</Label><Textfield id="sSeed" value={sampleForm.seed} onChange={(e) => setSampleForm({ ...sampleForm, seed: e.target.value })} /></Stack>
+              <Stack space="space.050"><Label labelFor="sPeriod">Quarter (e.g. 2026-Q4)</Label><Textfield id="sPeriod" value={sampleForm.period} onChange={(e) => setSampleForm({ ...sampleForm, period: e.target.value })} /></Stack>
+              <Stack space="space.050">
+                <Label labelFor="sTag">Rule tag</Label>
+                <Select inputId="sTag" isClearable placeholder="Any rule"
+                  options={(data.ruleTags || []).map((t) => ({ label: t, value: t }))}
+                  onChange={(o) => setSampleForm({ ...sampleForm, tag: o?.value || '' })} />
+              </Stack>
+            </Inline>
+            <Inline space="space.100">
+              <LoadingButton appearance="primary" isLoading={busy === 'sample'} onClick={() => run('sample', async () => { setSamplePublished(null); setSample(await invoke('getSample', sampleForm)); })}>Pick sample</LoadingButton>
+              <LoadingButton isLoading={busy === 'samplePub'} isDisabled={!data.config.auditSpaceKey} onClick={() => run('samplePub', async () => setSamplePublished(await invoke('publishSample', sampleForm)))}>Publish sample to Confluence</LoadingButton>
+            </Inline>
+            {samplePublished?.url && <Link href={samplePublished.url} openNewTab>Open the sample page</Link>}
+            {sample && (
+              <Stack space="space.100">
+                <Text>{`${sample.size} of ${sample.population} releases sampled.`}</Text>
+                <DynamicTable
+                  head={{ cells: [{ key: 's', content: 'Receipt' }, { key: 'k', content: 'Release' }, { key: 'a', content: 'Approved' }, { key: 't', content: 'Rule tags' }] }}
+                  rows={sample.rows.map((r) => ({
+                    key: String(r.seq),
+                    cells: [
+                      { key: 's', content: <Text>{`#${r.seq}`}</Text> },
+                      { key: 'k', content: <Text>{`${r.issueKey} — ${r.summary || ''}`}</Text> },
+                      { key: 'a', content: <Text size="small">{when(r.approvedAt)}</Text> },
+                      { key: 't', content: <TagGroup>{r.ruleTags.map((t) => <Tag key={t} text={t} />)}</TagGroup> },
+                    ],
+                  }))}
+                  rowsPerPage={25}
+                />
+                <CodeBlock language="json" text={sample.pack} />
+              </Stack>
+            )}
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">Leadership risk board</Heading>
+            <Inline space="space.100">
+              {[7, 30, 90].map((d) => (
+                <LoadingButton key={d} isLoading={busy === `board-${d}`} onClick={() => run(`board-${d}`, async () => setBoard(await invoke('getBoard', { days: d })))}>{`Last ${d} days`}</LoadingButton>
+              ))}
+            </Inline>
+            {board && (
+              <Stack space="space.150">
+                <Inline space="space.150" shouldWrap>
+                  {[['Releases', board.totals.releases], ['Blocked', board.totals.blocks], ['Emergency overrides', board.totals.overrides], ['Changed after approval', board.totals.drift], ['Shipped ≠ approved', board.totals.mismatches]].map(([l, n]) => (
+                    <Box key={l} xcss={cardStyle}><Stack space="space.050"><Text size="small">{l}</Text><Text weight="bold">{String(n)}</Text></Stack></Box>
+                  ))}
+                </Inline>
+                <Heading as="h4" size="xsmall">Teams</Heading>
+                <HeatTable rows={board.teams} label="Team (project)" />
+                <Heading as="h4" size="xsmall">Banking systems</Heading>
+                <HeatTable rows={board.systems} label="System" />
+              </Stack>
+            )}
+            <Heading as="h4" size="xsmall">Weekly summary</Heading>
+            {data.config.weeklySummary
+              ? <Text size="small">{data.config.auditSpaceKey ? 'Written every week to the Audit Room space.' : 'Set the Audit Room space key in Settings so the weekly page can be written.'}</Text>
+              : <Text size="small">Weekly summary is off (Settings).</Text>}
+            {board?.weeklyLast && (
+              <Stack space="space.050">
+                {(board.weeklyLast.text || []).map((t, i) => <Text key={i}>{t}</Text>)}
+                {board.weeklyLast.url && <Link href={board.weeklyLast.url} openNewTab>{`Open last summary (${when(board.weeklyLast.at)})`}</Link>}
+              </Stack>
+            )}
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">Safety switches (Part C/D)</Heading>
+            <Toggle id="watchOnly" label="Watch-only mode: record what would be blocked, but don't block yet" isChecked={form.watchOnly} onChange={flip('watchOnly')} />
+            <Toggle id="requireSecondAdmin" label="Settings changes need a second Jira admin (recommended)" isChecked={form.requireSecondAdmin} onChange={flip('requireSecondAdmin')} />
+            <Toggle id="requirePromise" label="Approvers of HIGH / CRITICAL releases must sign the approver promise" isChecked={form.requirePromise} onChange={flip('requirePromise')} />
+            <Toggle id="weeklySummary" label="Write a weekly risk summary page to Confluence" isChecked={form.weeklySummary} onChange={flip('weeklySummary')} />
+            {field('accessInactiveDays', 'Access cleanup: flag people with no work for (days)', 'number')}
+            {field('rulePageIds', 'Rule pages to watch (Confluence page ids, comma separated)')}
+            <Stack space="space.050">
+              <Label labelFor="agentOwners">AI agents and their human owners (JSON: agentId, ownerId, name)</Label>
+              <TextArea id="agentOwners" value={form.agentOwners} onChange={num('agentOwners')} placeholder='[{"agentId":"557058:...","ownerId":"712020:...","name":"Rovo Dev"}]' />
+            </Stack>
+
+            <Heading as="h3" size="small">Two-person rule (Part A)</Heading>
+            <Stack space="space.050">
+              <Label labelFor="depth">How many steps back to check (1–3)</Label>
+              <Textfield id="depth" type="number" value={form.depth} onChange={num('depth')} />
+            </Stack>
+            <Stack space="space.050">
+              <Label labelFor="expiryDays">Approval expires after (days)</Label>
+              <Textfield id="expiryDays" type="number" value={form.expiryDays} onChange={num('expiryDays')} />
+            </Stack>
+            <Stack space="space.050">
+              <Label labelFor="rubberStampSeconds">Flag approvals faster than (seconds)</Label>
+              <Textfield id="rubberStampSeconds" type="number" value={form.rubberStampSeconds} onChange={num('rubberStampSeconds')} />
+            </Stack>
+            <Stack space="space.050">
+              <Label labelFor="buddyMinApprovals">Buddy ring: approvals each way</Label>
+              <Textfield id="buddyMinApprovals" type="number" value={form.buddyMinApprovals} onChange={num('buddyMinApprovals')} />
+            </Stack>
+            <Stack space="space.050">
+              <Label labelFor="buddyWindowDays">Buddy ring: look back (days)</Label>
+              <Textfield id="buddyWindowDays" type="number" value={form.buddyWindowDays} onChange={num('buddyWindowDays')} />
+            </Stack>
+            <Stack space="space.050">
+              <Label labelFor="ignoredFields">Ticket fields that don't count as "editing the work" (comma separated)</Label>
+              <Textfield id="ignoredFields" value={form.ignoredFields} onChange={num('ignoredFields')} />
+            </Stack>
+            <Toggle id="failClosed" label="Block approvals if VaultGate can't finish its check (recommended)" isChecked={form.failClosed} onChange={() => setForm({ ...form, failClosed: !form.failClosed })} />
+            <Toggle id="demoMode" label="Demo mode (shows tamper buttons on the receipt chain)" isChecked={form.demoMode} onChange={() => setForm({ ...form, demoMode: !form.demoMode })} />
+
+            <Heading as="h3" size="small">Readiness, risk and sign-offs</Heading>
+            <Toggle id="precheckBlocks" label="Block approval when a required pre-check item is missing (rollback plan, linked spec, security review for high risk)" isChecked={form.precheckBlocks} onChange={flip('precheckBlocks')} />
+            <Toggle id="fastLane" label="Fast Lane: ping the best independent approver automatically when the pre-check turns green" isChecked={form.fastLane} onChange={flip('fastLane')} />
+            <Inline space="space.150" shouldWrap>
+              {field('qLOW', 'Sign-offs: LOW', 'number')}
+              {field('qMEDIUM', 'MEDIUM', 'number')}
+              {field('qHIGH', 'HIGH', 'number')}
+              {field('qCRITICAL', 'CRITICAL', 'number')}
+            </Inline>
+            {field('incidentProjectKey', 'Incident project key (Jira Service Management) for outage history, e.g. INC')}
+            {field('incidentLookbackDays', 'Count incidents from the last (days)', 'number')}
+            <Stack space="space.050">
+              <Label labelFor="riskAreas">Banking risk areas (JSON: name, keywords, weight)</Label>
+              <TextArea id="riskAreas" value={form.riskAreas} onChange={num('riskAreas')} />
+            </Stack>
+            <Stack space="space.050">
+              <Label labelFor="protectedPaths">Protected code paths told to AI assistants (JSON: pattern, rule, minRisk)</Label>
+              <TextArea id="protectedPaths" value={form.protectedPaths} onChange={num('protectedPaths')} />
+            </Stack>
+
+            <Heading as="h3" size="small">People</Heading>
+            {PEOPLE_FIELDS.map(([key, label]) => (
+              <UserPicker
+                key={key}
+                name={key}
+                label={label}
+                isMulti
+                defaultValue={form[key] || []}
+                onChange={(users) => setForm((f) => ({ ...f, [key]: (users || []).map((u) => u.id) }))}
+              />
+            ))}
+
+            <Heading as="h3" size="small">Emergency override (break-glass)</Heading>
+            <Toggle id="breakGlassEnabled" label="Allow break-glass (typed reason or incident required)" isChecked={form.breakGlassEnabled} onChange={flip('breakGlassEnabled')} />
+            <Toggle id="breakGlassOutOfHoursOnly" label="Only allow break-glass outside business hours" isChecked={form.breakGlassOutOfHoursOnly} onChange={flip('breakGlassOutOfHoursOnly')} />
+            <Inline space="space.150" shouldWrap>
+              {field('bhStart', 'Business hours start (0–23)', 'number')}
+              {field('bhEnd', 'Business hours end (1–24)', 'number')}
+              {field('utcOffsetMinutes', 'Timezone offset from UTC (minutes, India = 330)', 'number')}
+            </Inline>
+            {field('breakGlassReviewHours', 'Review deadline (hours)', 'number')}
+            {field('reviewProjectKey', 'Project for review tickets (empty = same project as the release)')}
+
+            <Heading as="h3" size="small">Freeze calendar</Heading>
+            <Stack space="space.050">
+              <Label labelFor="freezeWindows">Freeze windows (JSON: name, start, end as ISO date-times)</Label>
+              <TextArea id="freezeWindows" value={form.freezeWindows} onChange={num('freezeWindows')} placeholder='[{"name":"Month-end close","start":"2026-12-30T18:30:00Z","end":"2027-01-01T18:30:00Z"}]' />
+            </Stack>
+            <Stack space="space.050">
+              <Label labelFor="freezeMonthDays">Monthly freeze days (JSON: name, days)</Label>
+              <TextArea id="freezeMonthDays" value={form.freezeMonthDays} onChange={num('freezeMonthDays')} placeholder='[{"name":"Salary day","days":[1]}]' />
+            </Stack>
+
+            <Heading as="h3" size="small">Audit Room</Heading>
+            {field('auditSpaceKey', 'Confluence space key for the Audit Room page')}
+            <Inline space="space.100" alignBlock="center">
+              <LoadingButton appearance="primary" isLoading={saving} onClick={save}>Save settings</LoadingButton>
+              {saved && <Lozenge appearance="success">{savedMsg || 'Saved'}</Lozenge>}
+            </Inline>
+          </Stack>
+        </TabPanel>
+      </Tabs>
+    </Stack>
+  );
+};
+
+ForgeReconciler.render(
+  <React.StrictMode>
+    <Admin />
+  </React.StrictMode>,
+);

@@ -1,0 +1,224 @@
+/**
+ * F8 / F9 / F11 — tools for AI assistants.
+ *
+ * Each function below is a Forge `action`. The same actions are:
+ *   - exposed to Claude Code / Cursor / any MCP client through the
+ *     `rovo:mcp` module (F8 "AI Coding Assistant Guard"), and
+ *   - given to the VaultGate Rovo agent (F9 audit Q&A, F11 approver finder).
+ *
+ * Safety rules (from the Forge docs): inputs are written by an AI and can be
+ * wrong, so WHO is asking always comes from `context.principal`, never from
+ * inputs, and every issue is checked as the user before anything is read.
+ * No Forge LLM is used: all answers are computed by fixed rules.
+ */
+import { kvs } from '@forge/kvs';
+import { getConfig } from './lib/config.js';
+import { assess, decide } from './lib/gate.js';
+import { getState } from './lib/state.js';
+import { getReceiptsForIssue, loadAllReceipts } from './lib/receipts.js';
+import { matchProtectedPaths } from './lib/policy.js';
+import { findApprovers, handoverNote } from './lib/approvers.js';
+import { findBuddyRings } from './lib/insights.js';
+import { buildScorecard, searchReceipts, pickSample } from './lib/audit.js';
+import { registerCommit, reportDeployment } from './lib/shipcheck.js';
+import { findAffectedReleases, draftTasks } from './lib/radar.js';
+import { getBreakGlassLog } from './lib/breakglass.js';
+import { assertUserCanViewIssue, assertJiraAdmin } from './lib/jira.js';
+
+const KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
+
+/** Issue key from the inputs, falling back to the issue the user is looking at. */
+function issueKeyFrom(payload) {
+  const fromInput = String(payload?.issueKey || '').trim().toUpperCase();
+  if (KEY_RE.test(fromInput)) return fromInput;
+  const fromContext = String(payload?.context?.jira?.issueKey || '');
+  if (KEY_RE.test(fromContext)) return fromContext;
+  throw new Error('Please give a Jira issue key such as PAY-12.');
+}
+
+const who = (context) => context?.principal?.accountId || null;
+
+/** Split "a, b\nc" into a clean list. */
+const splitList = (value) => String(value || '').split(/[,\n]/).map((f) => f.trim()).filter(Boolean);
+
+/** Wrap a handler so errors come back as a readable answer instead of a crash. */
+const safe = (fn) => async (payload, context) => {
+  try {
+    return await fn(payload || {}, context || {});
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+};
+
+/** "Is this release cleared to ship?" — YES/NO with the receipt. */
+export const checkRelease = safe(async (payload, context) => {
+  const issueKey = issueKeyFrom(payload);
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const state = await getState(issueKey);
+  const receipts = await getReceiptsForIssue(issueKey);
+  const latest = receipts[receipts.length - 1];
+  const cleared = state?.state === 'CLEARED' || state?.state === 'TEMPORARY';
+
+  // Also answer "could *I* approve it?" for the person asking.
+  const a = await assess(issueKey, config);
+  const me = who(context);
+  const mine = me ? decide(a, me, config) : null;
+
+  return {
+    ok: true,
+    issueKey,
+    clearedToShip: cleared ? 'YES' : 'NO',
+    state: state?.state || 'NOT_APPROVED',
+    temporary: state?.state === 'TEMPORARY' ? `Emergency override — review ticket ${state.reviewKey}` : undefined,
+    receipt: latest ? {
+      number: latest.seq, fingerprint: latest.hash, approvedAt: latest.approvedAt, approvers: latest.signoffs || [latest.approverId],
+    } : null,
+    drift: (state?.drift || []).map((d) => d.summary),
+    risk: { level: a.risk.level, reasons: a.risk.reasons, signoffsNeeded: a.risk.needed },
+    precheck: a.precheck.checks.map((c) => `${c.ok ? 'OK' : 'MISSING'}: ${c.title}${c.ok ? '' : ` — ${c.fix}`}`),
+    // eligible = you are independent (your sign-off counts, even if more are needed).
+    canYouApprove: mine ? { allowed: mine.allowed, eligible: mine.allowed || mine.reason === 'QUORUM', why: mine.message } : undefined,
+  };
+});
+
+/** The bank's rules, told to the AI BEFORE it writes code. */
+export const getBankRules = safe(async (payload) => {
+  const config = await getConfig();
+  const files = splitList(payload.filePaths);
+  return {
+    ok: true,
+    generalRules: [
+      'Two-person rule: whoever wrote, edited or ASKED AN AI to write the code cannot approve it.',
+      'If you are an AI assistant writing code for a person, call register-ai-change with the Jira issue key so that person is recorded as an author.',
+      `Every release needs a linked ticket/spec and a rollback plan in the description${config.precheckBlocks ? ' (approval is blocked without them)' : ''}.`,
+      `Bigger risk needs more independent sign-offs: ${Object.entries(config.quorum).map(([k, v]) => `${k}=${v}`).join(', ')}.`,
+      'Contractors can never approve; contractor changes to payment/customer-data code need a senior full-time lead.',
+      'Releases are blocked during freeze windows (month-end, salary days). Emergencies use break-glass in Jira.',
+    ],
+    sensitiveAreas: config.riskAreas.map((a) => `${a.name}: ${a.keywords.join(', ')}`),
+    protectedPaths: config.protectedPaths.map((p) => `${p.pattern} — ${p.rule}`),
+    rulesForYourFiles: files.length ? matchProtectedPaths(files, config).map((p) => `${p.pattern}: ${p.rule}`) : undefined,
+  };
+});
+
+/**
+ * Close the "AI loophole": record that the CALLING USER asked an AI to write
+ * code for this ticket, so they count as an author and cannot approve it.
+ */
+export const registerAiChange = safe(async (payload, context) => {
+  const issueKey = issueKeyFrom(payload);
+  const requestedBy = who(context);
+  if (!requestedBy) throw new Error('VaultGate could not tell who is asking. Connect your AI tool with your own Atlassian account.');
+  await assertUserCanViewIssue(issueKey);
+  const files = splitList(payload.files).slice(0, 100);
+  const tool = String(payload.tool || 'AI assistant').slice(0, 60);
+  const list = (await kvs.get(`ai-changes:${issueKey}`)) || [];
+  list.push({ requestedBy, tool, files, at: new Date().toISOString() });
+  await kvs.set(`ai-changes:${issueKey}`, list.slice(-50));
+  const config = await getConfig();
+  return {
+    ok: true,
+    recorded: `You are now recorded as an author of ${issueKey} (via ${tool}). You cannot approve this release.`,
+    protectedPathWarnings: matchProtectedPaths(files, config).map((p) => `${p.pattern}: ${p.rule}`),
+  };
+});
+
+/** F11 — best independent approvers + handover note. */
+export const findApproversAction = safe(async (payload, context) => {
+  const issueKey = issueKeyFrom(payload);
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const a = await assess(issueKey, config);
+  const rings = findBuddyRings(await loadAllReceipts(), config);
+  const needed = [
+    ...(a.risk.level === 'CRITICAL' ? [...config.securityApprovers, ...config.complianceApprovers] : []),
+    ...(a.needsSeniorLead ? config.seniorLeads : []),
+  ];
+  const people = await findApprovers({
+    issueKey, evidence: a.evidence, config, rings, excludeIds: [who(context)].filter(Boolean), needed,
+  });
+  return {
+    ok: true,
+    issueKey,
+    fastLane: a.precheck.green && a.risk.level !== 'CRITICAL',
+    signoffsNeeded: a.risk.needed,
+    candidates: people.map((p) => ({ name: p.displayName, accountId: p.accountId, why: p.why })),
+    handoverNote: handoverNote(a.evidence, a.risk, a.precheck),
+  };
+});
+
+/** F9 — audit scorecard for a period like "2026-Q3" (Jira admins only). */
+export const auditSummary = safe(async (payload) => {
+  await assertJiraAdmin();
+  const card = buildScorecard(await loadAllReceipts(), await getBreakGlassLog(), payload.period);
+  return { ok: true, ...card };
+});
+
+/** F9 — find receipts and prove different people wrote and approved each. */
+export const searchReceiptsAction = safe(async (payload) => {
+  await assertJiraAdmin();
+  const results = searchReceipts(await loadAllReceipts(), { text: payload.text, from: payload.from, to: payload.to });
+  return { ok: true, count: results.length, allDifferentPeople: results.every((r) => r.differentPeople), results };
+});
+
+/* ------------------------------ Parts C / D ------------------------------ */
+
+/** F28 — "Can I approve this?" instant yes/no with the reason. */
+export const canIApprove = safe(async (payload, context) => {
+  const issueKey = issueKeyFrom(payload);
+  const me = who(context);
+  if (!me) throw new Error('VaultGate could not tell who is asking.');
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const d = decide(await assess(issueKey, config), me, config);
+  const eligible = d.allowed || d.reason === 'QUORUM';
+  return {
+    ok: true,
+    issueKey,
+    answer: d.allowed ? 'YES' : eligible ? 'YES, your sign-off counts (more approvers needed)' : 'NO',
+    reason: d.reason,
+    why: d.message,
+  };
+});
+
+/** F19 — CI / AI tool registers the commit that is up for approval. */
+export const registerCommitAction = safe(async (payload, context) => {
+  const issueKey = issueKeyFrom(payload);
+  await assertUserCanViewIssue(issueKey);
+  const sha = await registerCommit(issueKey, payload.commitId, who(context));
+  return { ok: true, recorded: `Commit ${sha} is now the code under review for ${issueKey}. It will be frozen into the approval receipt.` };
+});
+
+/** F19 — deploy pipeline reports what actually went live. */
+export const reportDeploymentAction = safe(async (payload, context) => {
+  const issueKey = issueKeyFrom(payload);
+  await assertUserCanViewIssue(issueKey);
+  const result = await reportDeployment({ issueKey, commitId: payload.commitId, environment: payload.environment, by: who(context) });
+  return { ok: true, verdict: result.verdict, deployed: result.sha, approved: result.approvedCommit, receipt: result.receiptSeq };
+});
+
+/** F18 — open releases affected by a rule change. */
+export const findAffectedReleasesAction = safe(async (payload) => {
+  const releases = await findAffectedReleases(payload.keywords, payload.projectKey);
+  return { ok: true, count: releases.length, releases };
+});
+
+/** F18 — save DRAFT Jira tasks for a rule change. A Jira admin must approve them in VaultGate. */
+export const draftRuleTasksAction = safe(async (payload, context) => {
+  const draft = await draftTasks({ ...payload, by: who(context) });
+  return { ok: true, draftId: draft.id, todos: draft.todos, note: 'Draft saved. Nothing was created yet: a Jira admin must approve it on the VaultGate admin page (Rule change radar).' };
+});
+
+/** F24 — repeatable random audit sample (Jira admins only). */
+export const pickAuditSampleAction = safe(async (payload) => {
+  await assertJiraAdmin();
+  const sample = pickSample(await loadAllReceipts(), { size: payload.size, seed: payload.seed, tag: payload.ruleTag, period: payload.period });
+  return {
+    ok: true,
+    population: sample.population,
+    size: sample.size,
+    seed: sample.seed,
+    releases: sample.receipts.map((r) => ({ receipt: r.seq, issueKey: r.issueKey, approvedAt: r.approvedAt, ruleTags: r.ruleTags || [], fingerprint: r.hash })),
+  };
+});

@@ -1,0 +1,22 @@
+{
+  "name": "vaultgate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "VaultGate - Segregation-of-Duties firewall and tamper-proof release receipts for Jira + Confluence",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "lint": "forge lint",
+    "test": "node --test --experimental-test-module-mocks test/*.test.js"
+  },
+  "dependencies": {
+    "@forge/api": "^8.5.1",
+    "@forge/bridge": "^7.4.0",
+    "@forge/kvs": "^2.1.3",
+    "@forge/react": "^12.6.0",
+    "@forge/resolver": "^2.0.2",
+    "@forge/teamwork-graph": "^5.4.1",
+    "diff": "^9.0.0",
+    "react": "^18.3.1"
+  }
+}

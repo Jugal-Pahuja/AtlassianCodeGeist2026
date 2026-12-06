@@ -1,0 +1,427 @@
+modules:
+  # F5/F6/F4: the panel on every Jira ticket (chain map, "can I approve?", drift diff).
+  jira:issuePanel:
+    - key: vaultgate-panel
+      resource: panel
+      render: native
+      resolver:
+        function: resolver
+      title: VaultGate
+      icon: resource:icons;shield.svg
+
+  # Settings, whole-chain verification, buddy rings / rubber stamps.
+  jira:adminPage:
+    - key: vaultgate-admin
+      resource: admin
+      render: native
+      resolver:
+        function: resolver
+      title: VaultGate
+
+  # F1: the approval firewall. Admins add it to the "approve" transition.
+  jira:workflowValidator:
+    - key: vaultgate-sod-validator
+      name: "VaultGate: independent approver"
+      description: Blocks the transition if the person approving created, edited or owns the ticket, its linked tickets (up to 2 steps back) or its linked Confluence docs. Records a tamper-proof receipt when it passes.
+      function: validate
+
+  # Makes VaultGate's status searchable in JQL:  vaultgateState = "DRIFT"
+  jira:entityProperty:
+    - key: vaultgate-state-property
+      entityType: issue
+      propertyKey: vaultgate
+      values:
+        - path: state
+          type: string
+          searchAlias: vaultgateState
+        - path: receiptSeq
+          type: number
+          searchAlias: vaultgateReceipt
+
+  trigger:
+    # F3 receipt after approval, F4 ticket drift, shipped detection.
+    - key: vaultgate-issue-updated
+      function: on-issue-updated
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+    # F4 spec drift: a linked Confluence page edited after approval.
+    - key: vaultgate-page-updated
+      function: on-page-updated
+      events:
+        - avi:confluence:updated:page
+
+  # F4: daily sweep for expiry + backstop drift check.
+  scheduledTrigger:
+    - key: vaultgate-daily-sweep
+      function: sweep
+      interval: day
+
+    # F13: hourly check — tell queued approvers when a freeze ends.
+    - key: vaultgate-unfreeze
+      function: unfreeze
+      interval: hour
+
+    # F27: weekly plain-English risk summary page (rule-based text, no Forge LLM).
+    - key: vaultgate-weekly
+      function: weekly
+      interval: week
+
+  # F8: VaultGate's MCP server — Claude Code / Cursor / Rovo Studio agents can
+  # ask "is this release cleared?", learn the bank's rules before writing code,
+  # and register "I asked an AI to write this" (closes the AI loophole).
+  rovo:mcp:
+    - key: vaultgate-mcp
+      name: VaultGate Release Guard
+      tools:
+        - check-release
+        - get-bank-rules
+        - register-ai-change
+        - find-approvers
+        - can-i-approve
+        - register-commit
+        - report-deployment
+
+  # F9 + F11: Rovo agent for auditors and release managers. Decisions come
+  # from deterministic actions; Rovo only words the answer.
+  rovo:agent:
+    - key: vaultgate-agent
+      name: VaultGate
+      description: Checks whether releases are cleared, finds independent approvers and answers auditor questions with tamper-proof receipts.
+      icon: resource:icons;shield.svg
+      prompt: resource:agent;prompt.txt
+      conversationStarters:
+        - Is this release cleared to ship?
+        - Who can approve this release?
+        - Prove every payments release this quarter had different authors and approvers
+      actions:
+        - check-release
+        - find-approvers
+        - get-bank-rules
+        - audit-summary
+        - search-receipts
+        - can-i-approve
+        - find-affected-releases
+        - draft-rule-tasks
+        - pick-audit-sample
+        - report-deployment
+
+  action:
+    - key: check-release
+      name: Check release clearance
+      function: act-check
+      actionVerb: GET
+      description: Answers whether a Jira release ticket is cleared to ship (YES/NO) with its tamper-proof receipt, risk level, pre-check results and any change made after approval. Also says whether the person asking could approve it.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The release ticket key, for example PAY-12. Leave empty to use the issue being viewed.
+    - key: get-bank-rules
+      name: Get bank release rules
+      function: act-rules
+      actionVerb: GET
+      description: Returns the bank release rules (two-person rule, sign-offs per risk level, protected code paths, freeze rules). AI coding assistants should call this BEFORE writing code, passing the files they plan to change.
+      inputs:
+        filePaths:
+          title: File paths
+          type: string
+          required: false
+          description: Comma-separated file paths the assistant plans to change, e.g. src/payments/crypto/keys.ts
+    - key: register-ai-change
+      name: Register AI-written change
+      function: act-ai-change
+      actionVerb: UPDATE
+      description: Records that the current user asked an AI assistant to write code for a Jira ticket, so the user counts as an author and cannot approve that release. AI coding assistants must call this after writing code for a ticket.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: true
+          description: The ticket the code was written for, e.g. PAY-12
+        tool:
+          title: AI tool
+          type: string
+          required: false
+          description: Name of the AI assistant, e.g. Claude Code or Cursor
+        files:
+          title: Changed files
+          type: string
+          required: false
+          description: Comma-separated list of files the AI changed
+    - key: find-approvers
+      name: Find independent approvers
+      function: act-approvers
+      actionVerb: GET
+      description: Finds the best people who can approve a release (not involved in the work, know the project, have time) and writes a handover note.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The release ticket key. Leave empty to use the issue being viewed.
+    - key: audit-summary
+      name: Audit scorecard
+      function: act-audit
+      actionVerb: GET
+      description: Returns the audit scorecard (releases approved, percent two-person checked, emergency overrides and reviews, receipt chain integrity) for a quarter. Jira admins only.
+      inputs:
+        period:
+          title: Quarter
+          type: string
+          required: false
+          description: Quarter in the form 2026-Q3. Leave empty for all time.
+    - key: search-receipts
+      name: Search approval receipts
+      function: act-search
+      actionVerb: GET
+      description: Searches tamper-proof approval receipts by keyword (issue key, summary, system name or spec title) and date range, and proves for each one whether the authors and approvers were different people. Jira admins only.
+      inputs:
+        text:
+          title: Keyword
+          type: string
+          required: false
+          description: Words to search for, e.g. loan calculator
+        from:
+          title: From date
+          type: string
+          required: false
+          description: Start date (ISO), e.g. 2026-07-01
+        to:
+          title: To date
+          type: string
+          required: false
+          description: End date (ISO), e.g. 2026-09-30
+
+    # ---------------- Parts C / D ----------------
+    - key: can-i-approve
+      name: Can I approve this
+      function: act-can-approve
+      actionVerb: GET
+      description: Instant YES or NO on whether the person asking may approve a release ticket, with the plain-English reason (author, AI agent owner, freeze, missing promise and so on).
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The release ticket key. Leave empty to use the issue being viewed.
+    - key: register-commit
+      name: Register commit for approval
+      function: act-commit
+      actionVerb: UPDATE
+      description: Records the exact git commit id that is up for approval on a Jira release ticket. VaultGate freezes it into the approval receipt so the deployed code can be checked later.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: true
+          description: The release ticket, e.g. PAY-12
+        commitId:
+          title: Commit id
+          type: string
+          required: true
+          description: Git commit SHA (7 to 40 hex characters)
+    - key: report-deployment
+      name: Report deployment
+      function: act-deploy
+      actionVerb: UPDATE
+      description: Called by a deploy pipeline with the commit that actually went live. VaultGate compares it with the approved commit and flags the release if the shipped code is not the approved code.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: true
+          description: The release ticket, e.g. PAY-12
+        commitId:
+          title: Commit id
+          type: string
+          required: true
+          description: Git commit SHA that was deployed
+        environment:
+          title: Environment
+          type: string
+          required: false
+          description: Where it was deployed, e.g. production
+    - key: find-affected-releases
+      name: Find releases hit by a rule change
+      function: act-affected
+      actionVerb: GET
+      description: Lists open release tickets whose text mentions any of the given keywords, so a changed bank rule can be checked against work in flight.
+      inputs:
+        keywords:
+          title: Keywords
+          type: string
+          required: true
+          description: Comma-separated words from the changed rule, e.g. card storage, encryption
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Limit to one Jira project, e.g. PAY
+    - key: draft-rule-tasks
+      name: Draft rule change tasks
+      function: act-draft-tasks
+      actionVerb: CREATE
+      description: Saves DRAFT Jira tasks for a changed bank rule. Nothing is created in Jira until a Jira admin approves the draft on the VaultGate admin page.
+      inputs:
+        title:
+          title: Rule change title
+          type: string
+          required: true
+          description: Short name of the rule change
+        todos:
+          title: To-dos
+          type: string
+          required: true
+          description: One simple to-do per line
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: Jira project where the tasks should go, e.g. PAY
+        issueKeys:
+          title: Affected releases
+          type: string
+          required: false
+          description: Comma-separated affected release keys
+        sourcePageId:
+          title: Rule page id
+          type: string
+          required: false
+          description: Confluence page id of the changed rule
+    - key: pick-audit-sample
+      name: Pick audit sample
+      function: act-sample
+      actionVerb: GET
+      description: Picks a fair, repeatable random sample of approved releases for an auditor (same seed gives the same sample), optionally filtered by rule tag and quarter. Jira admins only.
+      inputs:
+        size:
+          title: Sample size
+          type: number
+          required: false
+          description: How many releases, default 25
+        seed:
+          title: Seed
+          type: string
+          required: false
+          description: Any word or number chosen by the auditor
+        ruleTag:
+          title: Rule tag
+          type: string
+          required: false
+          description: e.g. PCI-DSS 6.4.2
+        period:
+          title: Quarter
+          type: string
+          required: false
+          description: e.g. 2026-Q3
+
+  # F15: publish each release's status to Teamwork Graph. An admin turns
+  # this on once under Atlassian Administration > Connected apps.
+  graph:connector:
+    - key: vaultgate-status-connector
+      name: VaultGate Release Status
+      capabilities:
+        replicatesPermissions: false
+        syncFidelity: upsert
+        supportsIncrementalSync: true
+      icons:
+        light: resource:icons;shield.svg
+        dark: resource:icons;shield.svg
+      objectTypes:
+        - atlassian:document
+      datasource:
+        onConnectionChange:
+          function: twg-connection-change
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: validate
+      handler: index.validate
+    - key: on-issue-updated
+      handler: index.onIssueUpdated
+    - key: on-page-updated
+      handler: index.onPageUpdated
+    - key: sweep
+      handler: index.sweep
+      timeoutSeconds: 300
+    - key: unfreeze
+      handler: index.hourly
+      timeoutSeconds: 120
+    - key: weekly
+      handler: index.weekly
+      timeoutSeconds: 120
+    - key: twg-connection-change
+      handler: index.onConnectionChange
+    - key: act-check
+      handler: index.checkRelease
+    - key: act-rules
+      handler: index.getBankRules
+    - key: act-ai-change
+      handler: index.registerAiChange
+    - key: act-approvers
+      handler: index.findApproversAction
+    - key: act-audit
+      handler: index.auditSummary
+    - key: act-search
+      handler: index.searchReceiptsAction
+    - key: act-can-approve
+      handler: index.canIApprove
+    - key: act-commit
+      handler: index.registerCommitAction
+    - key: act-deploy
+      handler: index.reportDeploymentAction
+    - key: act-affected
+      handler: index.findAffectedReleasesAction
+    - key: act-draft-tasks
+      handler: index.draftRuleTasksAction
+    - key: act-sample
+      handler: index.pickAuditSampleAction
+
+resources:
+  - key: panel
+    path: src/frontend/panel.jsx
+  - key: admin
+    path: src/frontend/admin.jsx
+  - key: icons
+    path: static/icons
+  - key: agent
+    path: resource/agent
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/f817f080-49e5-4581-a0ff-4a5a982ad6c2
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+
+permissions:
+  scopes:
+    # Jira: read tickets/changelogs/links, write comments + issue property.
+    - read:jira-work
+    - write:jira-work
+    # Jira: find assignable (independent) approvers.
+    - read:jira-user
+    # Confluence: read linked pages and their version history; page events.
+    - read:page:confluence
+    - read:confluence-content.summary
+    # F9 Audit Room: find the space, create/update the scorecard page, attach the audit pack.
+    - read:space:confluence
+    - write:page:confluence
+    - write:confluence-file
+    # F15: write release status objects to Teamwork Graph.
+    - read:object:jira
+    - write:object:jira
+    - delete:object:jira
+    # F21: remove stale people from project roles (access cleanup).
+    - manage:jira-project
+    # Forge Key-Value Storage for receipts and settings.
+    - storage:app
