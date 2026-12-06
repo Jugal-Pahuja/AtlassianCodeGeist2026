@@ -22,6 +22,20 @@ import { collectAdfUrls, extractConfluencePageId, hashValue, adfToText } from '.
 const MAX_ISSUES = 25; // safety limits so a huge web of links can't time out the check
 const MAX_PAGES = 15;
 
+/**
+ * Turn a raw Jira changelog field name into plain words for people to read.
+ * Jira reports some fields by their internal name (e.g. "AgentSession",
+ * "IssueParentAssociation"), so we split camelCase and lower-case it:
+ *   "AgentSession" -> "agent session", "description" -> "description".
+ */
+function friendlyField(field) {
+  return String(field)
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .toLowerCase()
+    .trim();
+}
+
 /** Find Confluence page ids linked from an issue (remote links + description). */
 async function findLinkedPageIds(issue) {
   const ids = new Set();
@@ -176,7 +190,7 @@ ${adfToText(f.description)}`.slice(0, 20000),
       for (const [accountId, info] of editors) {
         add(accountId, {
           kind: 'edited',
-          label: `edited ${name} (${[...info.fields].slice(0, 4).join(', ')})`,
+          label: `edited ${name} (${[...info.fields].slice(0, 4).map(friendlyField).join(', ')})`,
           hop: item.hop,
           ref,
           refType: 'issue',
