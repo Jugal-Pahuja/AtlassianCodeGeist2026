@@ -26,6 +26,8 @@ import { startCabScan, cabScanStep, getCabScan, publishCabAgenda } from './lib/c
 import { parseRequests, answerRequests, buildRequestPack, requestPageBody } from './lib/auditor.js';
 import { getIntakeSecret, setIntakeSecret, logSecretRotation, getSecretLog, PROVIDERS, ATTESTATION_PROPERTY } from './lib/code.js';
 import { randomBytes } from 'node:crypto';
+import { buildHome, getCheckRuns } from './lib/setup.js';
+import { asApp as appApi, route as forgeRoute } from '@forge/api';
 import {
   reviewFingerprint, textDiff, summarizeReview, getReviewRecord, recordReviewActivity, saveReviewNote, REVIEW_SECTIONS,
 } from './lib/review.js';
@@ -403,10 +405,31 @@ resolver.define('getAdmin', async ({ context }) => {
         .map((r) => ({ seq: r.seq, issueKey: r.issueKey, at: r.approvedAt, by: r.approverId, to: r.transition?.to || null })),
     },
     auditorPage: await kvs.get('auditor-page'),
+    // Admin Home: headline numbers, setup checklist, recent activity, alerts.
+    home: buildHome({
+      receipts,
+      blocks: (await kvs.get('block-log')) || [],
+      breakGlass: await getBreakGlassLog(),
+      verification,
+      config,
+      checkRuns: await getCheckRuns(),
+      hasSecret: Boolean(await getIntakeSecret()),
+      twgConnected: Boolean(await kvs.get('twg-connection')),
+      proposal: await getProposal(),
+    }),
     // Review Room observations (facts for auditors, never penalties).
     reviewObservations: receipts.filter((r) => (r.reviewObservations || []).length).slice(-30).reverse()
       .flatMap((r) => r.reviewObservations.map((o) => ({ seq: r.seq, issueKey: r.issueKey, risk: r.risk?.level || null, at: r.approvedAt, ...o }))),
   };
+});
+
+/** Confluence spaces for the Audit Room picker (admin settings). */
+resolver.define('listSpaces', async () => {
+  await assertJiraAdmin();
+  const res = await appApi().requestConfluence(forgeRoute`/wiki/api/v2/spaces?limit=100`, { headers: { Accept: 'application/json' } });
+  if (!res.ok) return { spaces: [], error: `Could not list Confluence spaces (${res.status}).` };
+  const body = await res.json();
+  return { spaces: (body.results || []).map((s) => ({ key: s.key, name: s.name })).sort((a, b) => a.name.localeCompare(b.name)) };
 });
 
 /* ------------------------------ Review Room ------------------------------ */

@@ -15,7 +15,10 @@ import { kvs } from '@forge/kvs';
 import { getConfig } from './lib/config.js';
 import { assess, decide } from './lib/gate.js';
 import { getState } from './lib/state.js';
-import { getReceiptsForIssue, loadAllReceipts } from './lib/receipts.js';
+import { getReceiptsForIssue, loadAllReceipts, isReleaseReceipt } from './lib/receipts.js';
+import { templateLabel } from './lib/autopilot.js';
+import { parseRequests, answerRequests } from './lib/auditor.js';
+import { loadStates } from './lib/board.js';
 import { matchProtectedPaths } from './lib/policy.js';
 import { findApprovers, handoverNote } from './lib/approvers.js';
 import { findBuddyRings } from './lib/insights.js';
@@ -56,8 +59,9 @@ export const checkRelease = safe(async (payload, context) => {
   await assertUserCanViewIssue(issueKey);
   const config = await getConfig();
   const state = await getState(issueKey);
-  const receipts = await getReceiptsForIssue(issueKey);
-  const latest = receipts[receipts.length - 1];
+  // Release approvals only: a BYPASS record is never an approval.
+  const receipts = (await getReceiptsForIssue(issueKey)).filter(isReleaseReceipt);
+  const latest = state?.state === 'REOPENED' ? null : receipts[receipts.length - 1];
   const cleared = state?.state === 'CLEARED' || state?.state === 'TEMPORARY';
 
   // Also answer "could *I* approve it?" for the person asking.
@@ -78,7 +82,86 @@ export const checkRelease = safe(async (payload, context) => {
     risk: { level: a.risk.level, reasons: a.risk.reasons, signoffsNeeded: a.risk.needed },
     precheck: a.precheck.checks.map((c) => `${c.ok ? 'OK' : 'MISSING'}: ${c.title}${c.ok ? '' : ` — ${c.fix}`}`),
     // eligible = you are independent (your sign-off counts, even if more are needed).
-    canYouApprove: mine ? { allowed: mine.allowed, eligible: mine.allowed || mine.reason === 'QUORUM', why: mine.message } : undefined,
+    canYouApprove: mine ? { allowed: mine.allowed, eligible: mine.allowed || mine.reason === 'QUORUM' || mine.reason === 'CAB', why: mine.message } : undefined,
+    bypassed: state?.state === 'BYPASSED' ? 'This ticket reached an approval status WITHOUT the VaultGate check. It is not a valid approval.' : undefined,
+    sentBackForReapproval: state?.state === 'REOPENED' ? 'Changed after approval and sent back. It needs a fresh independent approval.' : undefined,
+    lane: config.changeAutopilot ? a.lane.lane : undefined,
+    codeEvidence: a.evidence.code?.available
+      ? `${a.evidence.code.prs.length} pull request(s); ${a.evidence.code.findings.length ? 'code review NOT independent' : 'code review independent'}`
+      : (a.needsCode ? 'REQUIRED but missing' : 'none'),
+  };
+});
+
+/* ----------------------- explain one release (any user) ----------------------- */
+
+/** Change Autopilot: which lane is this release in, and why (fixed rules). */
+export const getChangeLane = safe(async (payload) => {
+  const issueKey = issueKeyFrom(payload);
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const a = await assess(issueKey, config);
+  const cab = config.cabMembers || [];
+  return {
+    ok: true,
+    issueKey,
+    autopilotOn: Boolean(config.changeAutopilot),
+    lane: a.lane.lane,
+    template: a.lane.template ? { label: templateLabel(a.lane.template.id), name: a.lane.template.name, maxRisk: a.lane.template.maxRisk } : null,
+    reasons: a.lane.reasons,
+    risk: a.risk.level,
+    needsCabMember: Boolean(config.changeAutopilot && a.lane.needsCab),
+    cabMemberSigned: a.signoffs.some((x) => cab.includes(x.accountId)),
+    cabConfigured: cab.length > 0,
+  };
+});
+
+/** Code evidence: who wrote and who reviewed the code, from signed attestations. */
+export const getCodeEvidence = safe(async (payload) => {
+  const issueKey = issueKeyFrom(payload);
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const a = await assess(issueKey, config);
+  const code = a.evidence.code || {};
+  return {
+    ok: true,
+    issueKey,
+    required: Boolean(a.needsCode),
+    available: Boolean(code.available),
+    pullRequests: (code.prs || []).map((p) => ({
+      ref: p.ref,
+      state: p.state,
+      author: p.author?.accountId || p.author?.label || null,
+      reviewers: (p.approvers || []).map((x) => x.accountId || x.label),
+      independentReviews: p.independentApprovals,
+      mergedCommit: p.mergeSha,
+    })),
+    problems: (code.findings || []).map((f) => f.text),
+    unlinkedPeople: code.unmapped || [],
+    failedVerification: (code.rejected || []).map((r) => r.reason),
+    note: code.available ? undefined : (a.needsCode ? 'Signed code evidence is REQUIRED for this release and is missing.' : 'No signed code evidence on this ticket.'),
+  };
+});
+
+/** Review room: how the latest approval was reviewed (from the receipt). */
+export const getReviewRecord = safe(async (payload) => {
+  const issueKey = issueKeyFrom(payload);
+  await assertUserCanViewIssue(issueKey);
+  const latest = (await getReceiptsForIssue(issueKey)).filter(isReleaseReceipt).at(-1);
+  if (!latest) return { ok: true, issueKey, approved: false, note: 'This release has not been approved yet, so there is no review record.' };
+  return {
+    ok: true,
+    issueKey,
+    approved: true,
+    receipt: latest.seq,
+    reviews: Object.entries(latest.reviews || {}).map(([accountId, r]) => ({
+      accountId,
+      openedReviewRoom: Boolean(r.opened),
+      reviewedCurrentVersion: Boolean(r.current),
+      sectionsViewed: r.sections || [],
+      seconds: r.durationSeconds || 0,
+      note: r.note || '',
+    })),
+    observations: (latest.reviewObservations || []).map((o) => o.text),
   };
 });
 
@@ -208,6 +291,38 @@ export const findAffectedReleasesAction = safe(async (payload) => {
 export const draftRuleTasksAction = safe(async (payload, context) => {
   const draft = await draftTasks({ ...payload, by: who(context) });
   return { ok: true, draftId: draft.id, todos: draft.todos, note: 'Draft saved. Nothing was created yet: a Jira admin must approve it on the VaultGate admin page (Rule change radar).' };
+});
+
+/** Auditor Autopilot: answer an auditor's request list (CSV), fixed rules only. Jira admins only. */
+export const answerAuditRequestsAction = safe(async (payload) => {
+  await assertJiraAdmin();
+  const parsed = parseRequests(String(payload.requests || '').slice(0, 100000));
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  const result = answerRequests(parsed.requests, await loadAllReceipts(), { breakGlassLog: await getBreakGlassLog(), states: await loadStates() });
+  return {
+    ok: true,
+    totals: result.totals,
+    chainIntact: result.chain.ok,
+    answers: result.answers.map((x) => ({
+      id: x.id,
+      status: x.status,
+      askedFor: [x.keyword, x.period, x.tag, x.project].filter(Boolean).join(' · '),
+      receipts: x.receipts.map((r) => `#${r.seq} ${r.issueKey}`),
+      finding: x.note,
+      failedControls: x.receipts.flatMap((r) => r.failed.map((f) => `#${r.seq}: ${f}`)),
+    })),
+  };
+});
+
+/** Approvals that skipped VaultGate (BYPASS records). Jira admins only. */
+export const listBypassesAction = safe(async () => {
+  await assertJiraAdmin();
+  const bypasses = (await loadAllReceipts()).filter((r) => r.kind === 'BYPASS');
+  return {
+    ok: true,
+    count: bypasses.length,
+    bypasses: bypasses.slice(-25).reverse().map((r) => ({ record: r.seq, issueKey: r.issueKey, movedBy: r.approverId, at: r.approvedAt, toStatus: r.transition?.to || null })),
+  };
 });
 
 /** F24 — repeatable random audit sample (Jira admins only). */

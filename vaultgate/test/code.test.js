@@ -265,13 +265,21 @@ test('E2E: a PR approved by its own author blocks EVERY release approver (not ju
   assert.match(v.errorMessage, /code review was not independent/);
 });
 
-test('E2E: when code evidence is required, missing evidence and unmapped people both block (fail-closed)', async () => {
+test('E2E: before code evidence is set up (no secret), a missing attestation is a warning, not a block', async () => {
   kvs.store.set('config', { ...BASE, codeEvidenceMinRisk: 'LOW' });
+  const overview = await call('getOverview', { issueKey: 'PAY-7' }, 'meera');
+  assert.equal(overview.needsCode, false);
+  assert.ok(overview.viewerDecision.warnings.some((w) => /not set up yet/.test(w.detail)));
+  assert.equal((await approve('PAY-7', 'meera')).result, true);
+});
+
+test('E2E: when code evidence is set up and required, missing evidence and unmapped people both block (fail-closed)', async () => {
+  kvs.store.set('config', { ...BASE, codeEvidenceMinRisk: 'LOW' });
+  await kvs.setSecret('code-intake-secret', SECRET);
   const none = await approve('PAY-7', 'meera');
   assert.equal(none.result, false);
   assert.match(none.errorMessage, /no signed code attestation/);
 
-  await kvs.setSecret('code-intake-secret', SECRET);
   send(attestation({}, { author: { login: 'stranger' }, approvers: [{ login: 'rahul-k' }] }));
   const unmapped = await approve('PAY-7', 'meera');
   assert.equal(unmapped.result, false);

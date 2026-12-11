@@ -1,6 +1,16 @@
 /**
  * VaultGate admin page (UI Kit) — Jira settings → Apps → VaultGate.
  *
+ * Five areas (shared look with the issue panel, see ui.jsx):
+ *   Home            setup checklist, headline numbers, recent activity, alerts
+ *   Approvals       Receipt chain · Patterns · Risk board
+ *   Change control  Change Autopilot · Replay scan · Rule change radar
+ *   Audit           Audit Room · Auditor Autopilot · Auditor sample
+ *   Settings        cards per topic with visible switch names; lists are
+ *                   edited as rows instead of JSON (except advanced lists)
+ *
+ * Feature notes (unchanged):
+ *
  *  Tab 1 "Receipt chain": verify the whole chain (F3), list receipts,
  *        demo-only tamper / restore buttons.
  *  Tab 2 "Patterns":      buddy rings and rubber stamps (F2).
@@ -15,15 +25,20 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Stack, Inline, Text, Heading, Lozenge, SectionMessage, User, Button, LoadingButton,
-  Spinner, DynamicTable, Code, Tabs, TabList, Tab, TabPanel, Toggle, Textfield, Label, Tooltip,
+  Spinner, DynamicTable, Code, Toggle, Textfield, Label, Tooltip, Icon, ProgressBar,
   UserPicker, TextArea, CodeBlock, Link, HelperMessage, Box, xcss, Select, Tag, TagGroup, Strong,
 } from '@forge/react';
-import { invoke } from '@forge/bridge';
+import { invoke, router } from '@forge/bridge';
+import {
+  Card, RowList, TabBar, SubTabs, Tile, Switch, Field, RowEditor, StatusIcon, Subtle, statusCard,
+} from './ui.jsx';
+import { toRows, fromRows } from './settingsRows.js';
 
 const when = (iso) => (iso ? new Date(iso).toLocaleString() : '—');
 
-// Settings edited as JSON text (lists of objects).
-const JSON_FIELDS = ['riskAreas', 'freezeWindows', 'freezeMonthDays', 'protectedPaths', 'agentOwners', 'standardChanges', 'codeIdentities'];
+// Advanced lists still edited as JSON text (rarely changed).
+const JSON_FIELDS = ['riskAreas', 'protectedPaths', 'agentOwners'];
+
 // Settings edited as a list of people.
 const PEOPLE_FIELDS = [
   ['contractors', 'Contractors / vendors (can never approve)'],
@@ -67,6 +82,7 @@ const toForm = (config) => ({
   ignoredFields: (config.ignoredFields || []).join(', '),
   rulePageIds: (config.rulePageIds || []).join(', '),
   ...Object.fromEntries(JSON_FIELDS.map((k) => [k, JSON.stringify(config[k] || [], null, 2)])),
+  ...Object.fromEntries(Object.keys(toRows).map((k) => [k, toRows[k](config[k])])),
   bhStart: config.businessHours?.start,
   bhEnd: config.businessHours?.end,
   ...Object.fromEntries(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((l) => [`q${l}`, config.quorum?.[l]])),
@@ -138,6 +154,15 @@ const Admin = () => {
 
   // True while a reload is in flight, so "Verify again" can show a spinner.
   const [reloading, setReloading] = useState(false);
+  // Navigation: area + the sub-tab inside each area.
+  const [area, setArea] = useState('home');
+  const [approvalsTab, setApprovalsTab] = useState('chain');
+  const [changeTab, setChangeTab] = useState('autopilot');
+  const [auditTab, setAuditTab] = useState('room');
+  const [settingsTab, setSettingsTab] = useState('rules');
+  const [showGuide, setShowGuide] = useState(false);
+  // Confluence spaces for the Audit Room picker.
+  const [spaces, setSpaces] = useState(null);
 
   const load = () => {
     setError(null);
@@ -156,6 +181,10 @@ const Admin = () => {
   };
   // Wrapped so the effect returns nothing (React expects nothing or a cleanup function).
   useEffect(() => { load(); }, []);
+  // Spaces are listed once, in the background (only needed in Settings).
+  useEffect(() => {
+    invoke('listSpaces').then((r) => setSpaces(r.spaces || [])).catch(() => setSpaces([]));
+  }, []);
 
   const save = async () => {
     setSaving(true);
@@ -170,6 +199,9 @@ const Admin = () => {
           throw new Error(`"${key}" is not valid JSON: ${e.message}`);
         }
       }
+      // Row-edited lists back to their saved shape. Rows with missing parts
+      // are sent as typed; the server rejects an invalid list as a whole.
+      for (const key of Object.keys(fromRows)) parsed[key] = fromRows[key](form[key] || []);
       const res = await invoke('saveSettings', {
         ...form,
         ...parsed,
@@ -319,62 +351,7 @@ const Admin = () => {
     ],
   }));
 
-  return (
-    <Stack space="space.200">
-      <Heading as="h2" size="large">VaultGate</Heading>
-      <Inline space="space.100" alignBlock="center">
-        <Lozenge appearance="new">Runs on Atlassian</Lozenge>
-        <Text size="small">Built on Forge: receipts, settings and logs stay in your Atlassian cloud. No outside servers, no outside AI.</Text>
-        {data.config.watchOnly && <Lozenge appearance="moved" isBold>Watch-only mode</Lozenge>}
-      </Inline>
-      {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
-
-      {/* F17: pending settings change */}
-      {data.proposal && (
-        <SectionMessage appearance="warning" title={`Settings change waiting for a second admin: ${data.proposal.label}`}>
-          <Stack space="space.100">
-            <Inline space="space.050" alignBlock="center"><Text>Proposed by</Text><User accountId={data.proposal.proposedBy} /><Text>{when(data.proposal.at)}</Text></Inline>
-            {(data.proposal.text || []).map((t, i) => <Text key={i} size="small">{`• ${t}`}</Text>)}
-            <Inline space="space.100">
-              <LoadingButton appearance="primary" isLoading={busy === 'approve'} isDisabled={data.proposal.proposedBy === data.viewerId}
-                onClick={() => run('approve', async () => { await invoke('approveSettings', { id: data.proposal.id }); load(); })}>Approve change</LoadingButton>
-              <LoadingButton isLoading={busy === 'reject'} onClick={() => run('reject', async () => { await invoke('rejectSettings', { id: data.proposal.id }); load(); })}>Reject</LoadingButton>
-            </Inline>
-            {data.proposal.proposedBy === data.viewerId && <HelperMessage>You proposed this change, so a different Jira admin must approve it.</HelperMessage>}
-            {/* Who can approve: every admin VaultGate has seen, except the proposer. */}
-            {(() => {
-              const eligible = (data.knownAdmins || []).filter((id) => id !== data.proposal.proposedBy);
-              return (
-                <Stack space="space.050">
-                  <Text size="small">Can approve this change:</Text>
-                  {eligible.length
-                    ? <Inline space="space.100" shouldWrap>{eligible.map((id) => <User key={id} accountId={id} />)}</Inline>
-                    : <Text size="small">No other admin has opened VaultGate yet.</Text>}
-                  <Text size="small">{"Any other Jira admin can approve too. This list shows admins who have opened VaultGate's admin page; the proposer can never approve their own change."}</Text>
-                </Stack>
-              );
-            })()}
-          </Stack>
-        </SectionMessage>
-      )}
-
-      <Tabs id="vaultgate-admin">
-        <TabList>
-          <Tab>Receipt chain</Tab>
-          <Tab>Patterns</Tab>
-          <Tab>Audit Room</Tab>
-          <Tab>Change Autopilot</Tab>
-          <Tab>Auditor Autopilot</Tab>
-          <Tab>Code evidence</Tab>
-          <Tab>Replay scan</Tab>
-          <Tab>Rules & radar</Tab>
-          <Tab>Access cleanup</Tab>
-          <Tab>Auditor sample</Tab>
-          <Tab>Risk board</Tab>
-          <Tab>Settings</Tab>
-        </TabList>
-
-        <TabPanel>
+  const receiptChainView = (
           <Stack space="space.200">
             {v.ok ? (
               <SectionMessage appearance="success" title={`Chain intact — ${v.count || 0} receipt${v.count === 1 ? '' : 's'} verified`}>
@@ -388,9 +365,9 @@ const Admin = () => {
             <Inline space="space.100"><LoadingButton isLoading={reloading} onClick={load}>Verify again</LoadingButton></Inline>
             <DynamicTable head={head} rows={receiptRows} rowsPerPage={20} emptyView={<Text>No approvals yet. Add the VaultGate validator to an approval transition to start.</Text>} />
           </Stack>
-        </TabPanel>
+  );
 
-        <TabPanel>
+  const patternsView = (
           <Stack space="space.200">
             <Heading as="h3" size="small">How approvals were reviewed</Heading>
             <Text>Observations from the Review room: facts for a human to judge, never penalties.</Text>
@@ -437,9 +414,9 @@ const Admin = () => {
                 />
               )}
           </Stack>
-        </TabPanel>
+  );
 
-        <TabPanel>
+  const auditRoomView = (
           <Stack space="space.200">
             <Heading as="h3" size="small">Audit scorecard</Heading>
             <Inline space="space.100" alignBlock="end" shouldWrap>
@@ -506,10 +483,9 @@ const Admin = () => {
               ? <Text>{`Connected. Release statuses are published to Teamwork Graph${data.twg.lastPublish ? ` — last: ${data.twg.lastPublish.issueKey} at ${when(data.twg.lastPublish.at)}` : ''}.`}</Text>
               : <Text>Not connected yet. In Atlassian Administration → Apps → Connected apps → VaultGate → Connections, click Connect on "VaultGate Release Status".</Text>}
           </Stack>
-        </TabPanel>
+  );
 
-        {/* ------------------------- Change Autopilot ------------------------- */}
-        <TabPanel>
+  const changeAutopilotView = (
           <Stack space="space.200">
             <Text>Sorts every release into a lane with fixed rules. Verified <Strong>standard</Strong> changes skip the weekly CAB meeting; <Strong>normal</Strong> changes need a CAB member's sign-off. Every release still needs an independent human approver.</Text>
             <Inline space="space.100" alignBlock="center" shouldWrap>
@@ -594,10 +570,9 @@ const Admin = () => {
               />
             ) : <Text>None. Every approval went through VaultGate.</Text>}
           </Stack>
-        </TabPanel>
+  );
 
-        {/* ------------------------- Auditor Autopilot ------------------------- */}
-        <TabPanel>
+  const auditorAutopilotView = (
           <Stack space="space.200">
             <Text>Paste the auditor's request list (PBC list) as CSV. Each request is answered from the tamper-proof receipt chain by fixed rules, with no AI. No evidence is reported as a <Strong>GAP</Strong>, never as OK.</Text>
             <Stack space="space.050">
@@ -660,10 +635,9 @@ const Admin = () => {
               </Stack>
             )}
           </Stack>
-        </TabPanel>
+  );
 
-        {/* --------------------------- Code evidence --------------------------- */}
-        <TabPanel>
+  const codeIntakeView = (
           <Stack space="space.200">
             <Text>Your CI pipeline writes the facts of each pull request (who wrote the code, who reviewed it, which commit was merged) into the Jira ticket, <Strong>signed with a secret</Strong>. VaultGate verifies the signature every time it checks the ticket. Nothing calls into VaultGate from outside, so it stays Runs on Atlassian. Code authors then count as involved and can't approve the release.</Text>
             {codeInfo?.error && <SectionMessage appearance="error"><Text>{codeInfo.error}</Text></SectionMessage>}
@@ -705,9 +679,9 @@ const Admin = () => {
               </Stack>
             ) : <Text>Never rotated.</Text>}
           </Stack>
-        </TabPanel>
+  );
 
-        <TabPanel>
+  const replayView = (
           <Stack space="space.200">
             <Heading as="h3" size="small">Replay scan — what would VaultGate have caught?</Heading>
             <Text>Looks back over releases finished in the last 90 days and checks each one against today's rules: self-approved, docs edited after approval, approved within seconds.</Text>
@@ -753,9 +727,9 @@ const Admin = () => {
             <Heading as="h3" size="small">Watch-only mode</Heading>
             <Text>Turn on "Watch-only" in Settings to let VaultGate record what it WOULD block for a few weeks before it starts enforcing.</Text>
           </Stack>
-        </TabPanel>
+  );
 
-        <TabPanel>
+  const radarView = (
           <Stack space="space.200">
             <Heading as="h3" size="small">Rule packs</Heading>
             <Text>One click switches on the rules a regulator expects. Each switch is a settings change, so a second admin must approve it.</Text>
@@ -807,9 +781,9 @@ const Admin = () => {
               </Box>
             ))}
           </Stack>
-        </TabPanel>
+  );
 
-        <TabPanel>
+  const accessView = (
           <Stack space="space.200">
             <Heading as="h3" size="small">Access cleanup</Heading>
             <Text>{`Finds people who hold a role on a project but are deactivated or have done no work there in ${data.config.accessInactiveDays} days. Fewer people with approval power = smaller risk.`}</Text>
@@ -856,9 +830,9 @@ const Admin = () => {
               </Stack>
             )}
           </Stack>
-        </TabPanel>
+  );
 
-        <TabPanel>
+  const sampleView = (
           <Stack space="space.200">
             <Heading as="h3" size="small">Auditor sample picker</Heading>
             <Text>Picks a fair random sample the auditor can repeat: the same seed always gives the same releases.</Text>
@@ -898,9 +872,9 @@ const Admin = () => {
               </Stack>
             )}
           </Stack>
-        </TabPanel>
+  );
 
-        <TabPanel>
+  const boardView = (
           <Stack space="space.200">
             <Heading as="h3" size="small">Leadership risk board</Heading>
             <Inline space="space.100">
@@ -932,149 +906,450 @@ const Admin = () => {
               </Stack>
             )}
           </Stack>
-        </TabPanel>
+  );
 
-        <TabPanel>
-          <Stack space="space.200">
-            <SectionMessage appearance="information" title="Hard locks: these can never be switched off">
-              <Stack space="space.075">
-                {(data.hardLocks || []).map((l) => (
-                  <Inline key={l.id} space="space.100" alignBlock="center">
-                    <Lozenge appearance="default" isBold>Locked</Lozenge>
-                    <Text><Strong>{l.title}.</Strong> {l.detail}</Text>
-                  </Inline>
-                ))}
-              </Stack>
-            </SectionMessage>
+  /* ============================== Home ============================== */
 
-            <Heading as="h3" size="small">Change Autopilot</Heading>
-            <Toggle id="changeAutopilot" label="Sort releases into lanes: verified STANDARD changes skip the CAB; NORMAL changes need a CAB member's sign-off" isChecked={form.changeAutopilot} onChange={flip('changeAutopilot')} />
+  const home = data.home || { tiles: [], setup: [], recent: [], alerts: [], setupProgress: { done: 0, total: 0, todo: 0 }, tone: 'neutral', headline: 'VaultGate' };
+  const goTo = (target) => {
+    if (target === 'workflow') { setShowGuide(true); return; }
+    if (target === 'chain') { setArea('approvals'); setApprovalsTab('chain'); return; }
+    const [areaId, subId] = String(target).split(':');
+    if (areaId === 'settings') { setArea('settings'); setSettingsTab(subId || 'rules'); }
+  };
+  const HOME_ICON = { danger: ['cross-circle', 'color.icon.danger'], warning: ['warning', 'color.icon.warning'], success: ['check-circle', 'color.icon.success'], neutral: ['info', 'color.icon.subtle'] };
+
+  const homeView = (
+    <Stack space="space.200">
+      <Box xcss={statusCard[home.tone] || statusCard.neutral}>
+        <Inline space="space.200" alignBlock="center" spread="space-between" shouldWrap>
+          <Inline space="space.150" alignBlock="center">
+            <Icon glyph={(HOME_ICON[home.tone] || HOME_ICON.neutral)[0]} label="" size="large" color={(HOME_ICON[home.tone] || HOME_ICON.neutral)[1]} />
             <Stack space="space.050">
-              <Label labelFor="standardChanges">Standard-change templates (JSON: id, name, maxRisk LOW or MEDIUM, description). A ticket claims one with the label std-&lt;id&gt;.</Label>
-              <TextArea id="standardChanges" value={form.standardChanges} onChange={num('standardChanges')} placeholder='[{"id":"copy","name":"Text / copy change","maxRisk":"LOW"},{"id":"config","name":"Feature flag or config tweak","maxRisk":"LOW"}]' />
-              <HelperMessage>Templates can never cover HIGH or CRITICAL risk. If any template is invalid, the whole list is rejected. Add CAB members under People below.</HelperMessage>
+              <Heading as="h3" size="small">{home.headline}</Heading>
+              <Subtle>Runs on Atlassian: receipts, settings and logs stay in your Atlassian cloud. No outside servers, no outside AI.</Subtle>
             </Stack>
+          </Inline>
+          <LoadingButton appearance="subtle" isLoading={reloading} onClick={load}>Refresh</LoadingButton>
+        </Inline>
+      </Box>
 
-            <Heading as="h3" size="small">Review room</Heading>
-            <Toggle id="requireReviewRoom" label="Approvers must open the Review room for the current version before approving (off by default: approvers review as they see fit, and VaultGate only records it)" isChecked={form.requireReviewRoom} onChange={flip('requireReviewRoom')} />
-            <Inline space="space.150" shouldWrap>
-              {field('rqLOW', 'Note reviews quicker than (s): LOW', 'number')}
-              {field('rqMEDIUM', 'MEDIUM', 'number')}
-              {field('rqHIGH', 'HIGH', 'number')}
-              {field('rqCRITICAL', 'CRITICAL', 'number')}
+      <Inline space="space.150" shouldWrap>
+        {home.tiles.map((t) => <Tile key={t.id} value={t.value} label={t.label} bad={t.bad} />)}
+      </Inline>
+
+      {home.alerts.map((a, i) => (
+        <SectionMessage key={`al${i}`} appearance={a.level === 'error' ? 'error' : 'warning'}><Text>{a.text}</Text></SectionMessage>
+      ))}
+
+      <Card title="Setup" extra={<Subtle size="small">{`${home.setupProgress.done} of ${home.setupProgress.total} done`}</Subtle>}>
+        <ProgressBar value={home.setupProgress.total ? home.setupProgress.done / home.setupProgress.total : 0} appearance={home.setupProgress.todo ? 'default' : 'success'} />
+        <RowList
+          items={home.setup.map((x) => ({ ...x, key: x.id }))}
+          render={(x) => (
+            <Stack space="space.100">
+              <Inline space="space.150" alignBlock="center" spread="space-between" shouldWrap>
+                <Inline space="space.100" alignBlock="start">
+                  <StatusIcon status={x.status} />
+                  <Stack space="space.025">
+                    <Text weight="semibold">{x.title}</Text>
+                    <Subtle size="small">{x.detail}</Subtle>
+                  </Stack>
+                </Inline>
+                {x.fix && x.status !== 'done' && (
+                  <Button appearance={x.status === 'todo' ? 'primary' : 'default'} onClick={() => goTo(x.fix)}>{x.fix === 'workflow' ? 'Show me how' : 'Fix'}</Button>
+                )}
+              </Inline>
+              {x.id === 'validator' && x.status !== 'done' && showGuide && (
+                <Box xcss={statusCard.info}>
+                  <Stack space="space.100">
+                    <Text weight="semibold">Add the VaultGate check to your approval step (about 2 minutes)</Text>
+                    <Text>1. Open Jira settings (⚙️) → Work items → Workflows.</Text>
+                    <Text>2. Edit the workflow your release project uses.</Text>
+                    <Text>3. Select the transition that approves a release (for example, the one into "Approved").</Text>
+                    <Text>4. Rules → Add rule → choose "VaultGate: independent approver" → save, then publish the workflow.</Text>
+                    <Subtle size="small">Then move any ticket through that transition once. This step turns green and VaultGate starts protecting approvals.</Subtle>
+                    <Inline space="space.100">
+                      <Button appearance="primary" onClick={() => router.navigate('/jira/settings/issues/workflows')}>Open Jira workflows</Button>
+                      <Button appearance="subtle" onClick={() => setShowGuide(false)}>Hide</Button>
+                    </Inline>
+                  </Stack>
+                </Box>
+              )}
+            </Stack>
+          )}
+        />
+      </Card>
+
+      <Card title="Recent activity">
+        <RowList
+          items={home.recent.map((r, i) => ({ ...r, key: `${r.at}-${i}` }))}
+          empty={<Subtle>Nothing yet. Activity appears here once approvals go through the VaultGate check.</Subtle>}
+          render={(r) => (
+            <Inline space="space.100" alignBlock="center" spread="space-between" shouldWrap>
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <StatusIcon status={r.kind} />
+                <Text weight="semibold">{r.issueKey}</Text>
+                {r.who && <User accountId={r.who} />}
+                <Text>{r.text}</Text>
+              </Inline>
+              <Subtle size="small">{when(r.at)}</Subtle>
             </Inline>
-            <HelperMessage>Quick reviews only become an observation for auditors. They never block an approval. 0 = no observation.</HelperMessage>
+          )}
+        />
+      </Card>
+    </Stack>
+  );
 
-            <Heading as="h3" size="small">Code evidence</Heading>
-            {field('codeEvidenceMinRisk', 'Releases at or above this risk need verified code evidence before approval (LOW, MEDIUM, HIGH, CRITICAL or NEVER). Protected code paths always need it.')}
-            <Stack space="space.050">
-              <Label labelFor="codeIdentities">Code identity map (JSON: accountId, name, ids like github:login, gitlab:login, bitbucket:login, azure:login, git:name, email:address)</Label>
-              <TextArea id="codeIdentities" value={form.codeIdentities} onChange={num('codeIdentities')} placeholder='[{"accountId":"712020:...","name":"Priya","ids":["github:priya-dev","email:priya@bank.example"]}]' />
-              <HelperMessage>A code author or reviewer who is not in this map can't be proven independent, so releases that need code evidence are blocked until they are added. If any entry is invalid, the whole map is rejected.</HelperMessage>
-            </Stack>
+  /* ============================ Settings ============================ */
 
-            <Heading as="h3" size="small">Safety switches (Part C/D)</Heading>
-            <Toggle id="watchOnly" label="Watch-only mode: record what would be blocked, but don't block yet" isChecked={form.watchOnly} onChange={flip('watchOnly')} />
-            <Toggle id="requireSecondAdmin" label="Settings changes need a second Jira admin (recommended)" isChecked={form.requireSecondAdmin} onChange={flip('requireSecondAdmin')} />
-            <Toggle id="requirePromise" label="Approvers of HIGH / CRITICAL releases must sign the approver promise" isChecked={form.requirePromise} onChange={flip('requirePromise')} />
-            <Toggle id="weeklySummary" label="Write a weekly risk summary page to Confluence" isChecked={form.weeklySummary} onChange={flip('weeklySummary')} />
-            {field('accessInactiveDays', 'Access cleanup: flag people with no work for (days)', 'number')}
-            {field('rulePageIds', 'Rule pages to watch (Confluence page ids, comma separated)')}
-            <Stack space="space.050">
-              <Label labelFor="agentOwners">AI agents and their human owners (JSON: agentId, ownerId, name)</Label>
-              <TextArea id="agentOwners" value={form.agentOwners} onChange={num('agentOwners')} placeholder='[{"agentId":"557058:...","ownerId":"712020:...","name":"Rovo Dev"}]' />
-            </Stack>
+  const RISK_OPTIONS = ['LOW', 'MEDIUM'].map((l) => ({ label: l, value: l }));
+  const MIN_RISK_OPTIONS = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'NEVER'].map((l) => ({ label: l === 'NEVER' ? 'Never required' : `${l} and above`, value: l }));
+  const spaceOptions = (spaces || []).map((sp) => ({ label: `${sp.name} (${sp.key})`, value: sp.key }));
+  const setRows = (key) => (rows) => setForm((f) => ({ ...f, [key]: rows }));
+  const people = (key, label, help) => (
+    <Stack space="space.050">
+      <UserPicker
+        key={`${key}-${loadSeq}`}
+        name={key}
+        label={label}
+        isMulti
+        defaultValue={form[key] || []}
+        onChange={(users) => setForm((f) => ({ ...f, [key]: (users || []).map((u) => u.id) }))}
+      />
+      {help && <Subtle size="small">{help}</Subtle>}
+    </Stack>
+  );
+  const jsonBox = (key, label, placeholder) => (
+    <Stack space="space.050">
+      <Label labelFor={key}>{label}</Label>
+      <TextArea id={key} value={form[key]} onChange={num(key)} placeholder={placeholder} />
+    </Stack>
+  );
 
-            <Heading as="h3" size="small">Two-person rule (Part A)</Heading>
-            <Stack space="space.050">
-              <Label labelFor="depth">How many steps back to check (1–3)</Label>
-              <Textfield id="depth" type="number" value={String(form.depth ?? '')} onChange={num('depth')} />
-            </Stack>
-            <Stack space="space.050">
-              <Label labelFor="expiryDays">Approval expires after (days)</Label>
-              <Textfield id="expiryDays" type="number" value={String(form.expiryDays ?? '')} onChange={num('expiryDays')} />
-            </Stack>
-            <Stack space="space.050">
-              <Label labelFor="rubberStampSeconds">Flag approvals faster than (seconds)</Label>
-              <Textfield id="rubberStampSeconds" type="number" value={String(form.rubberStampSeconds ?? '')} onChange={num('rubberStampSeconds')} />
-            </Stack>
-            <Stack space="space.050">
-              <Label labelFor="buddyMinApprovals">Buddy ring: approvals each way</Label>
-              <Textfield id="buddyMinApprovals" type="number" value={String(form.buddyMinApprovals ?? '')} onChange={num('buddyMinApprovals')} />
-            </Stack>
-            <Stack space="space.050">
-              <Label labelFor="buddyWindowDays">Buddy ring: look back (days)</Label>
-              <Textfield id="buddyWindowDays" type="number" value={String(form.buddyWindowDays ?? '')} onChange={num('buddyWindowDays')} />
-            </Stack>
-            <Stack space="space.050">
-              <Label labelFor="ignoredFields">Ticket fields that don't count as "editing the work" (comma separated)</Label>
-              <Textfield id="ignoredFields" value={String(form.ignoredFields ?? '')} onChange={num('ignoredFields')} />
-            </Stack>
-            <Toggle id="reopenOnDrift" label="Send changed releases back for re-approval (moves the ticket out of its approved status when the ticket or linked spec changes after approval)" isChecked={form.reopenOnDrift} onChange={flip('reopenOnDrift')} />
-            <Toggle id="demoMode" label="Demo mode (shows tamper buttons on the receipt chain)" isChecked={form.demoMode} onChange={() => setForm({ ...form, demoMode: !form.demoMode })} />
-
-            <Heading as="h3" size="small">Readiness, risk and sign-offs</Heading>
-            <Toggle id="precheckBlocks" label="Block approval when a required pre-check item is missing (rollback plan, linked spec, security review for high risk)" isChecked={form.precheckBlocks} onChange={flip('precheckBlocks')} />
-            <Toggle id="fastLane" label="Fast Lane: ping the best independent approver automatically when the pre-check turns green" isChecked={form.fastLane} onChange={flip('fastLane')} />
+  const settingsViews = {
+    rules: (
+      <Stack space="space.200">
+        <Card title="Two-person rule" description="Who counts as involved in a release, and when an approval stops counting.">
+          <Inline space="space.200" shouldWrap>
+            <Field id="depth" label="Steps back to check (1–3)" type="number" value={form.depth} onChange={num('depth')} help="2 = also the parent epic, linked tickets and their docs." />
+            <Field id="expiryDays" label="Approval expires after (days)" type="number" value={form.expiryDays} onChange={num('expiryDays')} />
+          </Inline>
+          <Switch id="reopenOnDrift" title="Send changed releases back for re-approval" detail="If an approved ticket or its linked spec changes, move the ticket back to where it was before approval." checked={form.reopenOnDrift} onChange={flip('reopenOnDrift')} />
+        </Card>
+        <Card title="Readiness, risk and sign-offs">
+          <Switch id="precheckBlocks" title="Block approval when a required readiness check is missing" detail="Rollback plan, linked spec, and a security review for high-risk releases." checked={form.precheckBlocks} onChange={flip('precheckBlocks')} />
+          <Switch id="fastLane" title="Fast lane" detail="When every readiness check is green, ping the best independent approver automatically." checked={form.fastLane} onChange={flip('fastLane')} />
+          <Switch id="requirePromise" title="Approver promise for HIGH and CRITICAL releases" detail="The approver confirms they reviewed the code and rollback and have no link to the work." checked={form.requirePromise} onChange={flip('requirePromise')} />
+          <Stack space="space.050">
+            <Label labelFor="qLOW">Independent sign-offs needed per risk level</Label>
             <Inline space="space.150" shouldWrap>
-              {field('qLOW', 'Sign-offs: LOW', 'number')}
+              {field('qLOW', 'LOW', 'number')}
               {field('qMEDIUM', 'MEDIUM', 'number')}
               {field('qHIGH', 'HIGH', 'number')}
               {field('qCRITICAL', 'CRITICAL', 'number')}
             </Inline>
-            {field('incidentProjectKey', 'Incident project key (Jira Service Management) for outage history, e.g. INC')}
-            {field('incidentLookbackDays', 'Count incidents from the last (days)', 'number')}
-            <Stack space="space.050">
-              <Label labelFor="riskAreas">Banking risk areas (JSON: name, keywords, weight)</Label>
-              <TextArea id="riskAreas" value={form.riskAreas} onChange={num('riskAreas')} />
-            </Stack>
-            <Stack space="space.050">
-              <Label labelFor="protectedPaths">Protected code paths told to AI assistants (JSON: pattern, rule, minRisk)</Label>
-              <TextArea id="protectedPaths" value={form.protectedPaths} onChange={num('protectedPaths')} />
-            </Stack>
-
-            <Heading as="h3" size="small">People</Heading>
-            {PEOPLE_FIELDS.map(([key, label]) => (
-              <UserPicker
-                key={`${key}-${loadSeq}`}
-                name={key}
-                label={label}
-                isMulti
-                defaultValue={form[key] || []}
-                onChange={(users) => setForm((f) => ({ ...f, [key]: (users || []).map((u) => u.id) }))}
-              />
-            ))}
-
-            <Heading as="h3" size="small">Emergency override (break-glass)</Heading>
-            <Toggle id="breakGlassEnabled" label="Allow break-glass (typed reason or incident required)" isChecked={form.breakGlassEnabled} onChange={flip('breakGlassEnabled')} />
-            <Toggle id="breakGlassOutOfHoursOnly" label="Only allow break-glass outside business hours" isChecked={form.breakGlassOutOfHoursOnly} onChange={flip('breakGlassOutOfHoursOnly')} />
-            <Inline space="space.150" shouldWrap>
-              {field('bhStart', 'Business hours start (0–23)', 'number')}
-              {field('bhEnd', 'Business hours end (1–24)', 'number')}
-              {field('utcOffsetMinutes', 'Timezone offset from UTC (minutes, India = 330)', 'number')}
-            </Inline>
-            {field('breakGlassReviewHours', 'Review deadline (hours)', 'number')}
-            {field('reviewProjectKey', 'Project for review tickets (empty = same project as the release)')}
-
-            <Heading as="h3" size="small">Freeze calendar</Heading>
-            <Stack space="space.050">
-              <Label labelFor="freezeWindows">Freeze windows (JSON: name, start, end as ISO date-times)</Label>
-              <TextArea id="freezeWindows" value={form.freezeWindows} onChange={num('freezeWindows')} placeholder='[{"name":"Month-end close","start":"2026-12-30T18:30:00Z","end":"2027-01-01T18:30:00Z"}]' />
-            </Stack>
-            <Stack space="space.050">
-              <Label labelFor="freezeMonthDays">Monthly freeze days (JSON: name, days)</Label>
-              <TextArea id="freezeMonthDays" value={form.freezeMonthDays} onChange={num('freezeMonthDays')} placeholder='[{"name":"Salary day","days":[1]}]' />
-            </Stack>
-
-            <Heading as="h3" size="small">Audit Room</Heading>
-            {field('auditSpaceKey', 'Confluence space key for the Audit Room page')}
-            <Inline space="space.100" alignBlock="center">
-              <LoadingButton appearance="primary" isLoading={saving} onClick={save}>Save settings</LoadingButton>
-              {saved && <Lozenge appearance="success">{savedMsg || 'Saved'}</Lozenge>}
-            </Inline>
           </Stack>
-        </TabPanel>
-      </Tabs>
+          <Inline space="space.200" shouldWrap>
+            <Field id="incidentProjectKey" label="Incident project (JSM), for outage history" value={form.incidentProjectKey} onChange={num('incidentProjectKey')} placeholder="INC" />
+            <Field id="incidentLookbackDays" label="Count incidents from the last (days)" type="number" value={form.incidentLookbackDays} onChange={num('incidentLookbackDays')} />
+          </Inline>
+        </Card>
+        <Card title="Review room" description="Approvers see exactly what they are approving. By default VaultGate only records the review.">
+          <Switch id="requireReviewRoom" title="Approvers must open the Review room before approving" detail="Off by default: approvers review as they see fit, and VaultGate records it." checked={form.requireReviewRoom} onChange={flip('requireReviewRoom')} />
+          <Stack space="space.050">
+            <Label labelFor="rqLOW">Note reviews quicker than (seconds), per risk level</Label>
+            <Inline space="space.150" shouldWrap>
+              {field('rqLOW', 'LOW', 'number')}
+              {field('rqMEDIUM', 'MEDIUM', 'number')}
+              {field('rqHIGH', 'HIGH', 'number')}
+              {field('rqCRITICAL', 'CRITICAL', 'number')}
+            </Inline>
+            <Subtle size="small">Only an observation for auditors, never a block. 0 = no observation.</Subtle>
+          </Stack>
+        </Card>
+      </Stack>
+    ),
+    change: (
+      <Stack space="space.200">
+        <Card title="Change Autopilot" description="Verified standard changes skip the weekly CAB; normal changes need a CAB member among the approvers.">
+          <Switch id="changeAutopilot" title="Sort releases into lanes (Change Autopilot)" detail="Add CAB members under People & access." checked={form.changeAutopilot} onChange={flip('changeAutopilot')} />
+          <Stack space="space.075">
+            <Label labelFor="standardChanges">Standard-change templates</Label>
+            <Subtle size="small">A ticket claims a template with the label std-&lt;id&gt;. Templates can never cover HIGH or CRITICAL risk.</Subtle>
+            <RowEditor
+              rows={form.standardChanges}
+              onChange={setRows('standardChanges')}
+              addLabel="Add template"
+              empty="No templates yet."
+              newRow={{ id: '', name: '', maxRisk: 'LOW' }}
+              columns={[
+                { key: 'id', label: 'Id (label std-…)', placeholder: 'copy' },
+                { key: 'name', label: 'Name', placeholder: 'Text / copy change', wide: true },
+                {
+                  key: 'maxRisk',
+                  render: (row, set) => (
+                    <Stack space="space.025">
+                      <Label labelFor={`maxRisk-${row._k}`}>Max risk</Label>
+                      <Select inputId={`maxRisk-${row._k}`} options={RISK_OPTIONS} value={RISK_OPTIONS.find((o) => o.value === row.maxRisk) || RISK_OPTIONS[0]} onChange={(o) => set(o?.value || 'LOW')} />
+                    </Stack>
+                  ),
+                },
+              ]}
+            />
+          </Stack>
+        </Card>
+        <Card title="Freeze calendar" description="No releases during these windows. Emergencies use the override.">
+          <Stack space="space.075">
+            <Label labelFor="freezeWindows">Freeze windows</Label>
+            <RowEditor
+              rows={form.freezeWindows}
+              onChange={setRows('freezeWindows')}
+              addLabel="Add window"
+              empty="No freeze windows."
+              newRow={{ name: '', start: '', end: '' }}
+              columns={[
+                { key: 'name', label: 'Name', placeholder: 'Month-end close', wide: true },
+                { key: 'start', label: 'Starts (YYYY-MM-DD HH:MM, UTC)', placeholder: '2026-12-30 18:30' },
+                { key: 'end', label: 'Ends (YYYY-MM-DD HH:MM, UTC)', placeholder: '2027-01-01 18:30' },
+              ]}
+            />
+          </Stack>
+          <Stack space="space.075">
+            <Label labelFor="freezeMonthDays">Monthly freeze days</Label>
+            <RowEditor
+              rows={form.freezeMonthDays}
+              onChange={setRows('freezeMonthDays')}
+              addLabel="Add monthly rule"
+              empty="No monthly freeze days."
+              newRow={{ name: '', daysText: '' }}
+              columns={[
+                { key: 'name', label: 'Name', placeholder: 'Salary day', wide: true },
+                { key: 'daysText', label: 'Days of the month', placeholder: '1, 30' },
+              ]}
+            />
+          </Stack>
+        </Card>
+      </Stack>
+    ),
+    code: (
+      <Stack space="space.200">
+        <Card title="When code evidence is required">
+          <Stack space="space.050">
+            <Label labelFor="codeEvidenceMinRisk">Releases need signed code evidence from</Label>
+            <Select inputId="codeEvidenceMinRisk" options={MIN_RISK_OPTIONS} value={MIN_RISK_OPTIONS.find((o) => o.value === form.codeEvidenceMinRisk) || MIN_RISK_OPTIONS[2]} onChange={(o) => setForm({ ...form, codeEvidenceMinRisk: o?.value || 'HIGH' })} />
+            <Subtle size="small">Changes to protected code paths always need it.</Subtle>
+          </Stack>
+        </Card>
+        <Card title="Code identity map" description="Link code-hosting logins and emails to Jira users. An unlinked author or reviewer can't be proven independent.">
+          <RowEditor
+            rows={form.codeIdentities}
+            onChange={setRows('codeIdentities')}
+            addLabel="Add person"
+            empty="Nobody linked yet."
+            newRow={{ accountId: '', name: '', idsText: '' }}
+            columns={[
+              {
+                key: 'accountId',
+                render: (row, set) => (
+                  <UserPicker key={`id-${row._k}-${loadSeq}`} name={`acct-${row._k}`} label="Jira user" defaultValue={row.accountId || undefined} onChange={(u) => set(u?.id || '')} />
+                ),
+              },
+              { key: 'idsText', label: 'Code identities (comma separated)', placeholder: 'github:priya-dev, email:priya@bank.example', wide: true },
+            ]}
+          />
+        </Card>
+        {codeIntakeView}
+      </Stack>
+    ),
+    people: (
+      <Stack space="space.200">
+        <Card title="People with special roles">
+          {people('cabMembers', 'Change Advisory Board (CAB) members', 'One must sign every NORMAL change when Change Autopilot is on.')}
+          {people('securityApprovers', 'Security approvers', 'One is needed for CRITICAL releases.')}
+          {people('complianceApprovers', 'Compliance approvers', 'One is needed for CRITICAL releases.')}
+          {people('contractors', 'Contractors and vendors', 'They can never approve.')}
+          {people('seniorLeads', 'Senior full-time leads', 'One must co-sign contractor work on sensitive code.')}
+        </Card>
+        {accessView}
+      </Stack>
+    ),
+    emergency: (
+      <Stack space="space.200">
+        <Card title="Emergency override (break-glass)" description="For real outages. Always needs a reason, creates a review ticket and is recorded forever.">
+          <Switch id="breakGlassEnabled" title="Allow emergency overrides" detail="A typed reason or an incident ticket is required." checked={form.breakGlassEnabled} onChange={flip('breakGlassEnabled')} />
+          <Switch id="breakGlassOutOfHoursOnly" title="Only outside business hours" checked={form.breakGlassOutOfHoursOnly} onChange={flip('breakGlassOutOfHoursOnly')} />
+          <Inline space="space.200" shouldWrap>
+            {field('bhStart', 'Business hours start (0–23)', 'number')}
+            {field('bhEnd', 'Business hours end (1–24)', 'number')}
+            {field('utcOffsetMinutes', 'Timezone offset from UTC (minutes)', 'number')}
+          </Inline>
+          <Inline space="space.200" shouldWrap>
+            <Field id="breakGlassReviewHours" label="Review deadline (hours)" type="number" value={form.breakGlassReviewHours} onChange={num('breakGlassReviewHours')} />
+            <Field id="reviewProjectKey" label="Project for review tickets" value={form.reviewProjectKey} onChange={num('reviewProjectKey')} help="Empty = same project as the release." />
+          </Inline>
+        </Card>
+      </Stack>
+    ),
+    audit: (
+      <Stack space="space.200">
+        <Card title="Audit Room" description="Where VaultGate publishes the scorecard, CAB agendas and audit responses.">
+          <Stack space="space.050">
+            <Label labelFor="auditSpaceKey">Confluence space</Label>
+            {spaceOptions.length
+              ? <Select inputId="auditSpaceKey" options={spaceOptions} value={spaceOptions.find((o) => o.value === form.auditSpaceKey) || null} placeholder="Choose a space" onChange={(o) => setForm({ ...form, auditSpaceKey: o?.value || '' })} />
+              : <Textfield id="auditSpaceKey" value={String(form.auditSpaceKey ?? '')} placeholder="Space key, e.g. AUD" onChange={num('auditSpaceKey')} />}
+          </Stack>
+          <Switch id="weeklySummary" title="Weekly risk summary page" detail="Every Monday, a plain-English summary of last week in the Audit Room space." checked={form.weeklySummary} onChange={flip('weeklySummary')} />
+          <Field id="rulePageIds" label="Rule pages to watch (Confluence page ids, comma separated)" value={form.rulePageIds} onChange={num('rulePageIds')} help="When one changes, the rule change radar raises an alert." />
+          <Field id="accessInactiveDays" label="Access cleanup: flag people with no work for (days)" type="number" value={form.accessInactiveDays} onChange={num('accessInactiveDays')} />
+        </Card>
+      </Stack>
+    ),
+    advanced: (
+      <Stack space="space.200">
+        <Card title="Safety switches">
+          <Switch id="requireSecondAdmin" title="Settings changes need a second Jira admin" detail="Recommended. Every change is also recorded in the receipt chain." checked={form.requireSecondAdmin} onChange={flip('requireSecondAdmin')} />
+          <Switch id="watchOnly" title="Watch-only mode" detail="Record what would be blocked, but don't block yet. For a safe trial." checked={form.watchOnly} onChange={flip('watchOnly')} />
+          <Switch id="demoMode" title="Demo mode" detail="Shows tamper and restore buttons on the receipt chain." checked={form.demoMode} onChange={flip('demoMode')} />
+        </Card>
+        <Card title="Detection details">
+          <Inline space="space.200" shouldWrap>
+            <Field id="rubberStampSeconds" label="Flag approvals faster than (seconds)" type="number" value={form.rubberStampSeconds} onChange={num('rubberStampSeconds')} />
+            <Field id="buddyMinApprovals" label="Buddy ring: approvals each way" type="number" value={form.buddyMinApprovals} onChange={num('buddyMinApprovals')} />
+            <Field id="buddyWindowDays" label="Buddy ring: look back (days)" type="number" value={form.buddyWindowDays} onChange={num('buddyWindowDays')} />
+          </Inline>
+          <Field id="ignoredFields" label={'Ticket fields that don\'t count as "editing the work" (comma separated)'} value={form.ignoredFields} onChange={num('ignoredFields')} />
+        </Card>
+        <Card title="Lists (advanced, JSON)" description="Rarely changed. If any list is not valid JSON, saving stops and nothing is changed.">
+          {jsonBox('riskAreas', 'Banking risk areas (name, keywords, weight)')}
+          {jsonBox('protectedPaths', 'Protected code paths (pattern, rule, minRisk)')}
+          {jsonBox('agentOwners', 'AI agents and their human owners (agentId, ownerId, name)', '[{"agentId":"557058:...","ownerId":"712020:...","name":"Rovo Dev"}]')}
+        </Card>
+      </Stack>
+    ),
+  };
+
+  const SETTINGS_TABS = [
+    { id: 'rules', label: 'Rules' },
+    { id: 'change', label: 'Change control' },
+    { id: 'code', label: 'Code evidence' },
+    { id: 'people', label: 'People & access' },
+    { id: 'emergency', label: 'Emergency' },
+    { id: 'audit', label: 'Audit & reports' },
+    { id: 'advanced', label: 'Advanced' },
+  ];
+
+  const settingsView = (
+    <Stack space="space.200">
+      <Box xcss={statusCard.neutral}>
+        <Stack space="space.075">
+          <Inline space="space.100" alignBlock="center">
+            <Icon glyph="lock" label="" size="small" color="color.icon.subtle" />
+            <Text weight="semibold">Hard locks: these can never be switched off</Text>
+          </Inline>
+          {(data.hardLocks || []).map((l) => (
+            <Text key={l.id} size="small">{`${l.title}: ${l.detail}`}</Text>
+          ))}
+        </Stack>
+      </Box>
+      <SubTabs tabs={SETTINGS_TABS} active={settingsTab} onSelect={setSettingsTab} />
+      {settingsViews[settingsTab]}
+      <Box xcss={statusCard.info}>
+        <Inline space="space.150" alignBlock="center" spread="space-between" shouldWrap>
+          <Stack space="space.025">
+            <Text weight="semibold">Save settings</Text>
+            <Subtle size="small">{data.config.requireSecondAdmin ? 'Your changes become a proposal. A different Jira admin must approve them, and the change is recorded in the receipt chain.' : 'Changes apply at once and are recorded in the receipt chain.'}</Subtle>
+          </Stack>
+          <Inline space="space.100" alignBlock="center">
+            {saved && <Lozenge appearance="success">{savedMsg || 'Saved'}</Lozenge>}
+            <LoadingButton appearance="primary" isLoading={saving} onClick={save}>{data.config.requireSecondAdmin ? 'Propose changes' : 'Save changes'}</LoadingButton>
+          </Inline>
+        </Inline>
+      </Box>
+    </Stack>
+  );
+
+  /* =========================== navigation =========================== */
+
+  const AREAS = [
+    { id: 'home', label: 'Home', badge: home.setupProgress.todo ? home.setupProgress.todo : undefined, badgeAppearance: 'removed' },
+    { id: 'approvals', label: 'Approvals' },
+    { id: 'change', label: 'Change control' },
+    { id: 'audit', label: 'Audit' },
+    { id: 'settings', label: 'Settings' },
+  ];
+  const APPROVAL_TABS = [{ id: 'chain', label: 'Receipt chain' }, { id: 'patterns', label: 'Patterns' }, { id: 'board', label: 'Risk board' }];
+  const CHANGE_TABS = [{ id: 'autopilot', label: 'Change Autopilot' }, { id: 'replay', label: 'Replay scan' }, { id: 'radar', label: 'Rule change radar' }];
+  const AUDIT_TABS = [{ id: 'room', label: 'Audit Room' }, { id: 'auditor', label: 'Auditor Autopilot' }, { id: 'sample', label: 'Auditor sample' }];
+
+  return (
+    <Stack space="space.200">
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <Icon glyph="shield" label="" size="medium" color="color.icon.brand" />
+        <Heading as="h2" size="medium">VaultGate</Heading>
+        <Lozenge appearance="new">Runs on Atlassian</Lozenge>
+        {data.config.watchOnly && <Lozenge appearance="moved" isBold>Watch-only mode</Lozenge>}
+      </Inline>
+      {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
+
+      {/* F17: pending settings change */}
+      {data.proposal && (
+        <SectionMessage appearance="warning" title={`Settings change waiting for a second admin: ${data.proposal.label}`}>
+          <Stack space="space.100">
+            <Inline space="space.050" alignBlock="center"><Text>Proposed by</Text><User accountId={data.proposal.proposedBy} /><Text>{when(data.proposal.at)}</Text></Inline>
+            {(data.proposal.text || []).map((t, i) => <Text key={i} size="small">{`• ${t}`}</Text>)}
+            <Inline space="space.100">
+              <LoadingButton appearance="primary" isLoading={busy === 'approve'} isDisabled={data.proposal.proposedBy === data.viewerId}
+                onClick={() => run('approve', async () => { await invoke('approveSettings', { id: data.proposal.id }); load(); })}>Approve change</LoadingButton>
+              <LoadingButton isLoading={busy === 'reject'} onClick={() => run('reject', async () => { await invoke('rejectSettings', { id: data.proposal.id }); load(); })}>Reject</LoadingButton>
+            </Inline>
+            {data.proposal.proposedBy === data.viewerId && <HelperMessage>You proposed this change, so a different Jira admin must approve it.</HelperMessage>}
+            {/* Who can approve: every admin VaultGate has seen, except the proposer. */}
+            {(() => {
+              const eligible = (data.knownAdmins || []).filter((id) => id !== data.proposal.proposedBy);
+              return (
+                <Stack space="space.050">
+                  <Text size="small">Can approve this change:</Text>
+                  {eligible.length
+                    ? <Inline space="space.100" shouldWrap>{eligible.map((id) => <User key={id} accountId={id} />)}</Inline>
+                    : <Text size="small">No other admin has opened VaultGate yet.</Text>}
+                  <Text size="small">{"Any other Jira admin can approve too. This list shows admins who have opened VaultGate's admin page; the proposer can never approve their own change."}</Text>
+                </Stack>
+              );
+            })()}
+          </Stack>
+        </SectionMessage>
+      )}
+
+      <TabBar tabs={AREAS} active={area} onSelect={setArea} />
+
+      {area === 'home' && homeView}
+      {area === 'approvals' && (
+        <Stack space="space.200">
+          <SubTabs tabs={APPROVAL_TABS} active={approvalsTab} onSelect={setApprovalsTab} />
+          {approvalsTab === 'chain' && receiptChainView}
+          {approvalsTab === 'patterns' && patternsView}
+          {approvalsTab === 'board' && boardView}
+        </Stack>
+      )}
+      {area === 'change' && (
+        <Stack space="space.200">
+          <SubTabs tabs={CHANGE_TABS} active={changeTab} onSelect={setChangeTab} />
+          {changeTab === 'autopilot' && changeAutopilotView}
+          {changeTab === 'replay' && replayView}
+          {changeTab === 'radar' && radarView}
+        </Stack>
+      )}
+      {area === 'audit' && (
+        <Stack space="space.200">
+          <SubTabs tabs={AUDIT_TABS} active={auditTab} onSelect={setAuditTab} />
+          {auditTab === 'room' && auditRoomView}
+          {auditTab === 'auditor' && auditorAutopilotView}
+          {auditTab === 'sample' && sampleView}
+        </Stack>
+      )}
+      {area === 'settings' && settingsView}
     </Stack>
   );
 };

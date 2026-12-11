@@ -86,6 +86,9 @@ modules:
         - can-i-approve
         - register-commit
         - report-deployment
+        - get-change-lane
+        - get-code-evidence
+        - get-review-record
 
   # F9 + F11: Rovo agent for auditors and release managers. Decisions come
   # from deterministic actions; Rovo only words the answer.
@@ -97,8 +100,9 @@ modules:
       prompt: resource:agent;prompt.txt
       conversationStarters:
         - Is this release cleared to ship?
-        - Who can approve this release?
+        - Who wrote and who reviewed the code for this release?
         - Prove every payments release this quarter had different authors and approvers
+        - Did any approval skip VaultGate?
       actions:
         - check-release
         - find-approvers
@@ -111,6 +115,11 @@ modules:
         - pick-audit-sample
         - report-deployment
         - register-ai-change
+        - get-change-lane
+        - get-code-evidence
+        - get-review-record
+        - answer-audit-requests
+        - list-bypasses
 
   action:
     - key: check-release
@@ -323,6 +332,57 @@ modules:
           required: false
           description: e.g. 2026-Q3
 
+    # ---------------- Change Autopilot, code evidence, Review room, audit ----------------
+    - key: get-change-lane
+      name: Get change lane
+      function: act-lane
+      actionVerb: GET
+      description: Says whether a release is a STANDARD change (no CAB needed), a NORMAL change (needs a CAB member) or an EMERGENCY, with the exact rule-based reasons and whether a CAB member has signed.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The release ticket key, for example PAY-12. Leave empty to use the issue being viewed.
+    - key: get-code-evidence
+      name: Get code evidence
+      function: act-code
+      actionVerb: GET
+      description: Who wrote and who reviewed the code for a release, from signed CI attestations. Lists pull requests, authors, reviewers, independent reviews, problems (self-reviewed or unreviewed), unlinked people, and whether code evidence is required.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The release ticket key, for example PAY-12. Leave empty to use the issue being viewed.
+    - key: get-review-record
+      name: Get review record
+      function: act-review
+      actionVerb: GET
+      description: How the latest approval of a release was reviewed in the Review room (which sections each approver opened, for which version, how long, their note) and any observations for auditors.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The release ticket key, for example PAY-12. Leave empty to use the issue being viewed.
+    - key: answer-audit-requests
+      name: Answer audit requests
+      function: act-audit-requests
+      actionVerb: GET
+      description: Answers an auditor's request list from the tamper-proof receipt chain with fixed rules. Each request is OK, EXCEPTION (a control failed), GAP (no evidence) or INVALID. Jira admins only.
+      inputs:
+        requests:
+          title: Requests (CSV)
+          type: string
+          required: true
+          description: CSV text with a header row using the columns id, keyword, period, tag, project. Example "id,keyword,period\nA1,payment,2026-Q3". Period is a quarter like 2026-Q3.
+    - key: list-bypasses
+      name: List approvals that skipped VaultGate
+      function: act-bypasses
+      actionVerb: GET
+      description: Lists tickets that reached an approval status without passing the VaultGate check (bypass records in the receipt chain). Jira admins only.
+
   # F15: publish each release's status to Teamwork Graph. An admin turns
   # this on once under Atlassian Administration > Connected apps.
   graph:connector:
@@ -387,6 +447,16 @@ modules:
       handler: index.draftRuleTasksAction
     - key: act-sample
       handler: index.pickAuditSampleAction
+    - key: act-lane
+      handler: index.getChangeLane
+    - key: act-code
+      handler: index.getCodeEvidence
+    - key: act-review
+      handler: index.getReviewRecord
+    - key: act-audit-requests
+      handler: index.answerAuditRequestsAction
+    - key: act-bypasses
+      handler: index.listBypassesAction
 
 resources:
   - key: panel

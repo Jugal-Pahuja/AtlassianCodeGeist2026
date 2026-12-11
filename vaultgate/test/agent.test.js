@@ -1,0 +1,153 @@
+/**
+ * Tests for the Rovo agent / MCP tools added for Change Autopilot, code
+ * evidence, the Review room, Auditor Autopilot and bypasses, plus the fix
+ * that a BYPASS record is never reported as an approval.
+ *
+ * Run with:  npm test
+ */
+import { test, mock, before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createKvs, WhereConditions, createSite, FakeResolver, fakeGraph } from './fakes.js';
+
+const kvs = createKvs();
+let fake = createSite();
+
+mock.module('@forge/kvs', { namedExports: { kvs, WhereConditions } });
+mock.module('@forge/api', {
+  namedExports: {
+    asApp: () => fake.api.asApp(),
+    asUser: () => fake.api.asUser(),
+    route: (...args) => fake.api.route(...args),
+  },
+});
+mock.module('@forge/resolver', { defaultExport: FakeResolver });
+mock.module('@forge/teamwork-graph', { namedExports: { graph: fakeGraph } });
+
+let app;
+let validate;
+let onIssueUpdated;
+let code;
+
+before(async () => {
+  app = await import('../src/index.js');
+  ({ validate } = await import('../src/validator.js'));
+  ({ onIssueUpdated } = await import('../src/events.js'));
+  code = await import('../src/lib/code.js');
+});
+
+const user = (accountId) => ({ accountId, accountType: 'atlassian' });
+const SECRET = 'agent-test-secret-0123456789';
+
+beforeEach(() => {
+  kvs.store.clear();
+  kvs.secrets.clear();
+  kvs.store.set('config', {
+    quorum: { LOW: 1, MEDIUM: 1, HIGH: 1, CRITICAL: 1 }, precheckBlocks: false, fastLane: false, requireSecondAdmin: false,
+    codeEvidenceMinRisk: 'NEVER', changeAutopilot: true, cabMembers: ['cab1'], standardChanges: [{ id: 'copy', name: 'Copy change', maxRisk: 'LOW' }],
+    codeIdentities: [{ accountId: 'priya', ids: ['github:priya-dev'] }, { accountId: 'rahul', ids: ['github:rahul-k'] }],
+  });
+  fake = createSite();
+  fake.site.issues['OPS-1'] = {
+    key: 'OPS-1', id: '70001',
+    fields: {
+      summary: 'Update help text', description: null, status: { name: 'Ready', statusCategory: { key: 'indeterminate' } },
+      project: { key: 'OPS' }, issuetype: { name: 'Task' }, created: '2026-11-20T09:00:00.000Z', updated: '2026-11-20T09:00:00.000Z',
+      issuelinks: [], subtasks: [], labels: ['std-copy'], creator: user('lead'), reporter: user('lead'), assignee: null,
+    },
+  };
+  fake.site.changelogs['OPS-1'] = [];
+  fake.site.remoteLinks['OPS-1'] = [];
+  fake.site.admins.add('admin');
+});
+
+const action = (name, payload, accountId) => {
+  fake.site.currentUser = accountId;
+  return app[name](payload, { principal: accountId ? { accountId } : undefined });
+};
+
+function statusEvent(key, by, to = '2') {
+  const i = fake.site.issues[key];
+  return {
+    eventType: 'avi:jira:updated:issue', atlassianId: by, eventCreatedDate: new Date().toISOString(),
+    issue: { id: i.id, key, fields: { status: i.fields.status, project: i.fields.project, summary: i.fields.summary } },
+    changelog: { id: `c-${Math.random()}`, items: [{ field: 'status', fieldId: 'status', fromString: 'Ready', toString: 'Approved', to }] },
+  };
+}
+
+test('Manifest: every agent and MCP tool points to an action whose function is exported', () => {
+  const manifest = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
+  for (const key of ['get-change-lane', 'get-code-evidence', 'get-review-record', 'answer-audit-requests', 'list-bypasses']) {
+    assert.match(manifest, new RegExp(`- key: ${key}\\b`), key);
+  }
+  for (const handler of ['getChangeLane', 'getCodeEvidence', 'getReviewRecord', 'answerAuditRequestsAction', 'listBypassesAction']) {
+    assert.equal(typeof app[handler], 'function', handler);
+  }
+});
+
+test('check-release: a BYPASS record is never reported as the approval receipt', async () => {
+  // Guard status 2, then move the ticket there without the check.
+  await validate({ issue: { key: 'OPS-1', id: '70001' }, user: { accountId: 'lead' }, transition: { from: { id: '1' }, to: { id: '2' } } });
+  await onIssueUpdated(statusEvent('OPS-1', 'lead'));
+  const r = await action('checkRelease', { issueKey: 'OPS-1' }, 'rahul');
+  assert.equal(r.clearedToShip, 'NO');
+  assert.equal(r.receipt, null);
+  assert.match(r.bypassed, /WITHOUT the VaultGate check/);
+});
+
+test('get-change-lane: lane, template and reasons from the fixed rules', async () => {
+  const r = await action('getChangeLane', { issueKey: 'OPS-1' }, 'rahul');
+  assert.equal(r.ok, true);
+  assert.equal(r.autopilotOn, true);
+  assert.ok(['STANDARD', 'NORMAL'].includes(r.lane));
+  assert.ok(r.reasons.length > 0);
+  assert.equal(r.cabConfigured, true);
+});
+
+test('get-code-evidence: pull requests, reviewers and problems from signed attestations', async () => {
+  await kvs.setSecret('code-intake-secret', SECRET);
+  const payload = JSON.stringify({
+    provider: 'github', repository: 'bank/help', issueKeys: ['OPS-1'], sentAt: new Date().toISOString(),
+    pullRequest: { id: '7', state: 'MERGED', author: { login: 'priya-dev' }, approvers: [{ login: 'priya-dev' }], mergeSha: 'abcdef1' },
+    commits: [{ sha: '1234567', author: { login: 'priya-dev' } }],
+  });
+  fake.site.properties['OPS-1:vaultgate-code'] = { attestations: [{ payload, signature: code.signBody(payload, SECRET) }] };
+  const r = await action('getCodeEvidence', { issueKey: 'OPS-1' }, 'rahul');
+  assert.equal(r.available, true);
+  assert.equal(r.pullRequests[0].ref, 'bank/help#7');
+  assert.equal(r.pullRequests[0].author, 'priya');
+  assert.equal(r.pullRequests[0].independentReviews, 0);
+  assert.match(r.problems[0], /approved by github:priya-dev, who also wrote code/);
+});
+
+test('get-review-record: nothing before approval; the reviewers after', async () => {
+  const before = await action('getReviewRecord', { issueKey: 'OPS-1' }, 'rahul');
+  assert.equal(before.approved, false);
+  kvs.store.set('config', { ...(await kvs.get('config')), changeAutopilot: false });
+  const v = await validate({ issue: { key: 'OPS-1', id: '70001' }, user: { accountId: 'rahul' }, transition: { from: { id: '1' }, to: { id: '2' } } });
+  assert.equal(v.result, true);
+  await onIssueUpdated(statusEvent('OPS-1', 'rahul'));
+  const after = await action('getReviewRecord', { issueKey: 'OPS-1' }, 'rahul');
+  assert.equal(after.approved, true);
+  assert.equal(after.reviews[0].accountId, 'rahul');
+  assert.equal(after.reviews[0].openedReviewRoom, false);
+  assert.match(after.observations.join(' '), /without opening the Review Room/);
+});
+
+test('answer-audit-requests and list-bypasses: admin only, fixed rules, GAP never OK', async () => {
+  const denied = await action('answerAuditRequestsAction', { requests: 'id,project\nA,OPS' }, 'rahul');
+  assert.equal(denied.ok, false);
+  const r = await action('answerAuditRequestsAction', { requests: 'id,project\nA,OPS\nB,,\n' }, 'admin');
+  assert.equal(r.ok, true);
+  assert.equal(r.answers[0].status, 'GAP');
+  assert.equal(r.answers[1].status, 'INVALID');
+  const bad = await action('answerAuditRequestsAction', { requests: 'nope' }, 'admin');
+  assert.equal(bad.ok, false);
+
+  assert.equal((await action('listBypassesAction', {}, 'rahul')).ok, false);
+  await validate({ issue: { key: 'OPS-1', id: '70001' }, user: { accountId: 'lead' }, transition: { from: { id: '1' }, to: { id: '2' } } });
+  await onIssueUpdated(statusEvent('OPS-1', 'lead'));
+  const list = await action('listBypassesAction', {}, 'admin');
+  assert.equal(list.count, 1);
+  assert.equal(list.bypasses[0].issueKey, 'OPS-1');
+});

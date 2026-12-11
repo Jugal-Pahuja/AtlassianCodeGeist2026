@@ -22,6 +22,7 @@ import { getUser } from './lib/jira.js';
 import { currentCommit } from './lib/shipcheck.js';
 import { getReviewRecord, summarizeReview, reviewFingerprint } from './lib/review.js';
 import { getBreakGlassLog } from './lib/breakglass.js';
+import { noteCheckRun } from './lib/setup.js';
 
 export async function validate(args) {
   const issueKey = args.issue?.key;
@@ -49,6 +50,13 @@ export async function validate(args) {
     // transition leads to, so the bypass detector (events.js) can spot a
     // ticket that reaches it WITHOUT passing this check.
     await markGuardedStatus(args.transition?.to?.id);
+    // For the admin Home setup checklist ("approval check is active").
+    // Statistics only: a failure here must never block or allow anything.
+    try {
+      await noteCheckRun(issueKey, String(issueKey).split('-')[0], now);
+    } catch (error) {
+      console.warn(`VaultGate: could not note the check run: ${error.message}`);
+    }
 
     const [a, approver] = await Promise.all([assess(issueKey, config, now), getUser(approverId)]);
     // F26: apps, bots and AI agents have an accountType other than "atlassian".

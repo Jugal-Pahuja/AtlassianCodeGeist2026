@@ -10,4 +10,5 @@ export { onConnectionChange } from './lib/twg.js';
 export {
   checkRelease, getBankRules, registerAiChange, findApproversAction, auditSummary, searchReceiptsAction,
   canIApprove, registerCommitAction, reportDeploymentAction, findAffectedReleasesAction, draftRuleTasksAction, pickAuditSampleAction,
+  getChangeLane, getCodeEvidence, getReviewRecord, answerAuditRequestsAction, listBypassesAction,
 } from './actions.js';

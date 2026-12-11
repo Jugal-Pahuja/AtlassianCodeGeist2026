@@ -28,7 +28,7 @@ import {
 } from './policy.js';
 import { countIssues, jqlString } from './jira.js';
 import { classifyLane, cabRequirement } from './autopilot.js';
-import { codeRequired, codeGate } from './code.js';
+import { codeRequired, codeGate, getIntakeSecret } from './code.js';
 
 /** F12: past incidents per touched area, from the JSM incident project. */
 export async function countIncidents(evidence, config) {
@@ -87,7 +87,16 @@ export async function assess(issueKey, config, now = new Date()) {
   const savedPromises = await kvs.get(`promises:${issueKey}`);
   const promises = savedPromises?.contentHash === evidence.root.contentHash ? savedPromises.by || {} : {};
   // Code evidence: is verified code evidence required for this release?
-  const needsCode = codeRequired(risk, matchProtectedPaths(changedFiles(evidence), config), config);
+  // Until the bank has set up code evidence (generated the signing secret),
+  // a missing attestation is a visible WARNING, not a block: nobody can send
+  // evidence before setup, and a fresh install should not stop releases for
+  // something it never asked for. Once set up, the rule is enforced.
+  const policyNeedsCode = codeRequired(risk, matchProtectedPaths(changedFiles(evidence), config), config);
+  const codeSetUp = policyNeedsCode ? Boolean(await getIntakeSecret()) : true;
+  const needsCode = policyNeedsCode && codeSetUp;
+  if (policyNeedsCode && !codeSetUp && !evidence.code?.available) {
+    evidence.warnings = [...(evidence.warnings || []), 'This release would need signed code evidence, but code evidence is not set up yet (no signing secret). It is not enforced until an admin sets it up in VaultGate settings.'];
+  }
   const base = { evidence, contractors, incidents, risk, precheck, freeze, signoffs, breakGlass, needsSeniorLead, promises, needsCode };
   // Change Autopilot lane (pure; computed even when the Autopilot is off so
   // the panel can preview it).

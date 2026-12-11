@@ -207,6 +207,8 @@ export function createSite() {
     let m;
     if (p === '/wiki/api/v2/spaces') {
       const key = url.searchParams.get('keys');
+      // No "keys" filter = list every space (admin space picker).
+      if (!key) return json(200, { results: Object.entries(site.spaces).map(([k, id]) => ({ id, key: k, name: `${k} space` })) });
       return json(200, { results: site.spaces[key] ? [{ id: site.spaces[key], key }] : [] });
     }
     if (p === '/wiki/api/v2/pages' && opts.method === 'POST') {

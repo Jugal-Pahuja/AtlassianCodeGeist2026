@@ -3,11 +3,11 @@
 This list covers everything added from **6 to 11 Dec 2026** (commits `bfb7195`, `11bc490` and `ddf6d1b`).
 Tick each box as you go. If something fails, note **what you did, what you expected, what you saw**, and take a screenshot.
 
-Automated tests already pass (`cd vaultgate && npm test` → **131 passing**). This checklist is about checking it on the **real Jira site**.
+Automated tests already pass (`cd vaultgate && npm test` → **148 passing**). This checklist is about checking it on the **real Jira site**.
 
 - **Site:** https://one-atlas-zsuy.atlassian.net
 - **Environment:** development (deploy the latest `main` first; the deploy output must still say "eligible for the Runs on Atlassian program")
-- **Admin page:** Jira ⚙️ **Settings → Apps →** **VaultGate** (left menu)
+- **Admin page:** Jira ⚙️ **Settings → Apps →** **VaultGate** (left menu). It has 5 areas: **Home · Approvals · Change control · Audit · Settings**, each with small sub-tabs.
 - **Ticket panel:** open any ticket (e.g. **PAY-1**) → the **VaultGate** section
 
 ---
@@ -44,7 +44,7 @@ Open **PAY-1** → VaultGate section. (Hard refresh: Cmd+Shift+R.)
 ## 2. Hard locks (cannot be switched off)
 
 ### 2.1 Shown on the admin page
-- [ ] Admin page → **Settings** tab → at the top, an info box "Hard locks: these can never be switched off" listing **3 Locked** rows: Fail-closed, AI and bots never approve, No approval without a receipt.
+- [ ] Admin page → **Settings** → at the top, a grey box "Hard locks: these can never be switched off" with 3 lines: Fail-closed, AI and bots never approve, No approval without a receipt.
 - [ ] The old **"Block approvals if VaultGate can't finish its check"** toggle is **gone** from Settings.
 
 ### 2.2 Bypass detector ("no approval without a receipt")
@@ -54,9 +54,9 @@ Needs: the **"VaultGate: independent approver"** validator added to the PAY work
 - [ ] Expected on that ticket:
   - [ ] a **comment**: "🚫 VaultGate: approved WITHOUT the VaultGate check… recorded permanently as bypass record #N"
   - [ ] panel status card is red: **"Approved without VaultGate"**, plus a red "Bypass record #N" alert
-  - [ ] Admin page → **Change Autopilot** tab → "Approvals that skipped VaultGate" lists it
-  - [ ] Admin page → **Receipt chain** tab still says **chain intact** (the bypass record is part of the chain)
-  - [ ] Admin page → **Audit Room** → scorecard has a line **"Approvals that skipped VaultGate: 1"** marked red
+  - [ ] Admin page → **Change control → Change Autopilot** → "Approvals that skipped VaultGate" lists it; **Home** shows a red alert and the "skipped VaultGate" number
+  - [ ] Admin page → **Approvals → Receipt chain** still says **chain intact** (the bypass record is part of the chain)
+  - [ ] Admin page → **Audit → Audit Room** → scorecard has a line **"Approvals that skipped VaultGate: 1"** marked red
 - [ ] **Restore the workflow** afterwards (put the validator back).
 
 ### 2.3 AI and bots never approve
@@ -66,7 +66,7 @@ Needs: the **"VaultGate: independent approver"** validator added to the PAY work
 
 ## 3. Change Autopilot (replaces the weekly CAB meeting for low-risk changes)
 
-### 3.1 Setup (admin page → Settings)
+### 3.1 Setup (admin page → Settings → Change control, and Settings → People & access)
 - [ ] Turn ON **"Sort releases into lanes…"** (Change Autopilot).
 - [ ] Paste into **Standard-change templates**:
   ```json
@@ -77,7 +77,7 @@ Needs: the **"VaultGate: independent approver"** validator added to the PAY work
 - [ ] **Save settings** (then get the proposal approved by a second admin if required).
 - [ ] Validation check: try a template with `"maxRisk":"CRITICAL"` → after saving, the template's max risk shows **LOW** (templates are capped at MEDIUM; invalid values fall back to LOW). Try an invalid id like `"Bad Id!"` → the **whole** template list is rejected and the old one is kept. Put the good template back.
 
-### 3.2 Admin → Change Autopilot tab
+### 3.2 Admin → Change control → Change Autopilot
 - [ ] Shows **On**, the number of CAB members and templates, and a table of templates with the label to claim each (`std-copy`).
 - [ ] Remove all CAB members (temporarily) → a red box "No CAB members configured… NORMAL changes cannot be approved" appears. Put them back.
 - [ ] **Lead time** table shows rows Standard / Normal / Emergency / Before Autopilot (mostly "—" until approvals happen).
@@ -108,7 +108,7 @@ Create a fresh ticket (e.g. PAY-2) that is low risk:
 
 ## 4. Auditor Autopilot (answers an auditor's request list)
 
-Admin page → **Auditor Autopilot** tab.
+Admin page → **Audit → Auditor Autopilot**.
 
 - [ ] Click **Use sample** → the box fills with a CSV → **Check requests**.
 - [ ] Totals show OK / exception / gap / invalid counts, and whether the **receipt chain is intact**.
@@ -136,8 +136,8 @@ Admin page → **Auditor Autopilot** tab.
 How it works: the CI pipeline writes **signed** pull-request facts into the Jira ticket (hidden issue property `vaultgate-code`). VaultGate verifies the signature every time. Nothing calls into VaultGate from outside, so the app stays **Runs on Atlassian**.
 
 ### 5.1 Setup
-- [ ] Admin page → **Code evidence** tab → **Generate secret** → a yellow box shows the secret **once**. Copy it, then click "I have stored it". Reload: it's **not shown again**, and the status says **Secret set**.
-- [ ] Settings → **Code evidence**:
+- [ ] Admin page → **Settings → Code evidence** → **Generate secret** → a yellow box shows the secret **once**. Copy it, then click "I have stored it". Reload: it's **not shown again**, and the status says **Secret set**.
+- [ ] **Settings → Code evidence** (same page):
   - minimum risk: leave `HIGH` (default) for now
   - **Code identity map**, e.g. (use real Atlassian account ids; you can find them in a user's profile URL):
     ```json
@@ -185,7 +185,7 @@ JIRA_USER=<your email> JIRA_TOKEN=<api token> node tools/send-attestation.mjs ..
 - [ ] **Protected path:** with the default protected path `src/payments/crypto/`, send `"files": ["src/payments/crypto/keys.ts"]` → risk becomes **CRITICAL** and code evidence becomes mandatory.
 - [ ] **Wrong secret / tampering:** run the script with a wrong `VAULTGATE_SECRET` → panel shows red "Attestation 1 failed verification: Signature does not match…", Code box **✕ Evidence failed check**, and **nobody** can approve until it's fixed.
 - [ ] **Copied evidence:** an attestation signed for `PAY-9` but placed on PAY-1 → refused "Evidence copied from another ticket is refused".
-- [ ] **Rotate secret** (admin → Code evidence → Rotate) → existing attestations now **fail verification** (red) until re-sent with the new secret. The rotation appears under "Secret rotations" with who and when.
+- [ ] **Rotate secret** (admin → Settings → Code evidence → Rotate) → existing attestations now **fail verification** (red) until re-sent with the new secret. The rotation appears under "Secret rotations" with who and when.
 - [ ] Set minimum risk back to `HIGH` when done.
 
 ### 5.5 Auditor control
@@ -206,21 +206,21 @@ Added after the first checklist. Approvers review as they see fit; VaultGate onl
 - [ ] **Your note (optional)** → type something → **Save note** → "Saved with your review."
 - [ ] Approve the ticket → Evidence tab → Receipt card → **"How it was reviewed"**: your name, sections viewed, time, your note.
 - [ ] Approve another ticket **without** opening the Review room → it is **allowed** (default). The receipt shows "did not open the Review Room" plus an **Observation**.
-- [ ] Admin page → **Patterns** tab → **"How approvals were reviewed"** lists that observation.
+- [ ] Admin page → **Approvals → Patterns** → **"How approvals were reviewed"** lists that observation.
 - [ ] Auditor Autopilot (section 4) on that release → status stays **OK**, and the finding mentions "review observations". Observations never turn an answer into an exception on their own.
-- [ ] **Strict mode:** Settings → **Review room** → turn on "Approvers must open the Review room…" → save (second admin if required).
+- [ ] **Strict mode:** **Settings → Rules → Review room** card → turn on "Approvers must open the Review room…" → save (second admin if required).
   - [ ] Approve without opening the Review room → refused politely: "please open the Review Room… then approve again".
   - [ ] Open the Review room, then edit the ticket summary, then approve → refused: "the work changed since you reviewed it".
   - [ ] Open the Review room again → approve → goes through.
   - [ ] Turn strict mode off again when done.
-- [ ] Settings → **Note reviews quicker than (s)** per risk level: an approval faster than that becomes an observation ("Review took 8s for a HIGH risk change"), never a block.
+- [ ] **Settings → Rules → Review room** → **Note reviews quicker than (seconds)** per risk level: an approval faster than that becomes an observation ("Review took 8s for a HIGH risk change"), never a block.
 
 ---
 
 ## 5c. Send-back for re-approval, spinners and clearer messages (commit `11bc490`)
 
 - [ ] **Refresh spinner:** ticket panel → status card → **Refresh** shows a spinner while it reloads.
-- [ ] **Verify again spinner:** admin → Receipt chain tab → **Verify again** shows a spinner while it re-checks.
+- [ ] **Verify again spinner:** admin → **Approvals → Receipt chain** → **Verify again** shows a spinner while it re-checks.
 - [ ] **Clearer Jira error:** as the ticket creator, try to approve → Jira's "Transition failed" box shows short sentences: *"VaultGate blocked this approval: you worked on this release. Why: … Next: ask an independent person…"*, not a wall of text.
 - [ ] **Clearer pre-check error:** with "Block approval when a required pre-check item is missing" on, approve a ticket with no rollback plan → *"VaultGate pre-check failed. Missing: Rollback plan. Next: …, then try again."*
 - [ ] **Send-back after a change:** an independent person approves a ticket. Then edit its **description** →
@@ -228,9 +228,9 @@ Added after the first checklist. Approvers review as they see fit; VaultGate onl
   - [ ] a comment says it was changed after approval and *"It was moved back to … and needs a fresh independent approval."*
   - [ ] the panel shows **"Sent back for re-approval"** and offers **Find an approver** again
   - [ ] the person who edited it **cannot** approve; the previous approver **can** (if they didn't make the change)
-  - [ ] re-approving writes a **new receipt**; the old receipt is still in the chain (Receipt chain tab: chain intact)
+  - [ ] re-approving writes a **new receipt**; the old receipt is still in the chain (Approvals → Receipt chain: chain intact)
 - [ ] Same test, but edit the **linked Confluence spec** instead of the ticket → same send-back.
-- [ ] Settings → turn **off** "Send changed releases back for re-approval" → editing after approval only warns (red "Changed after approval"), the ticket stays where it is.
+- [ ] **Settings → Rules** → turn **off** "Send changed releases back for re-approval" → editing after approval only warns (red "Changed after approval"), the ticket stays where it is.
 - [ ] **Who can approve a settings change:** with "Settings changes need a second Jira admin" on, save a setting → the yellow box lists the admins who can approve (everyone who has opened the VaultGate admin page, except the proposer).
 - [ ] Known open item: settings **switches show no visible name** (the toggle label is only read by screen readers). Note which switches are affected.
 
@@ -243,6 +243,43 @@ Added after the first checklist. Approvers review as they see fit; VaultGate onl
 - [ ] **Auditor table with duplicate ids:** paste a CSV with the same id twice → the table shows both rows correctly (second one INVALID "Duplicate id"), nothing jumbled.
 - [ ] **Panel speed:** open the same ticket several times → it should feel the same or faster than before (buddy-ring results are now cached).
 
+## 5e. Admin page redesign and setup checklist
+
+- [ ] The admin page opens on **Home**: a coloured status card ("almost ready: N setup steps left" or "protecting your releases"), **4 number tiles** (approvals recorded, % independent, stopped in the last 30 days, skipped VaultGate), alerts if any, a **Setup** card and **Recent activity**.
+- [ ] **Setup** card shows ✅ / ❌ / ⓘ per step with "N of 6 done" and a progress bar.
+  - [ ] "Add the approval check to a workflow" → **Show me how** opens a 4-step guide and an **Open Jira workflows** button that goes to Jira's workflow settings.
+  - [ ] After any ticket goes through the VaultGate transition once, Home → that step turns ✅ with the ticket and project.
+  - [ ] "Choose a Confluence space" → **Fix** jumps to **Settings → Audit & reports**, where the space is a **dropdown** of real spaces.
+  - [ ] "Generate the code evidence secret" → **Fix** jumps to **Settings → Code evidence**.
+- [ ] **Recent activity** lists approvals, blocks (with the plain reason, e.g. "stopped: the approver worked on this release") and bypasses, newest first.
+- [ ] Top tabs: **Home · Approvals · Change control · Audit · Settings** (blue underline on the active one). Home shows a red badge with the number of open setup steps.
+- [ ] Each area has small **pill sub-tabs** (e.g. Approvals: Receipt chain · Patterns · Risk board). Every old screen is still there.
+- [ ] **Settings** sub-tabs: Rules · Change control · Code evidence · People & access · Emergency · Audit & reports · Advanced. Each is made of cards.
+- [ ] **Every switch has a visible name and a one-line explanation** next to it (fixes the invisible-label issue).
+- [ ] **No JSON boxes** for templates, freeze windows, monthly freeze days and the code identity map: they are rows with **Add** / **Remove** buttons and dropdowns. (Only Settings → Advanced still has 3 rarely used JSON lists.)
+- [ ] Add a standard-change template row (id `copy`, name, max risk LOW) → **Propose changes / Save changes** → after approval, reload: the row is still there.
+- [ ] Add a freeze window with start `2026-12-30 18:30` and end `2027-01-01 18:30` → save → reload: same values.
+- [ ] The **Save** bar at the bottom of Settings says whether a second admin must approve, and the button reads **Propose changes** in that case.
+
+## 5f. Rovo agent knows the new features
+
+Open Rovo chat → pick the **VaultGate** agent. Every answer must come from VaultGate (it never guesses).
+
+- [ ] *"Is PAY-1 cleared to ship?"* → YES/NO first. On a ticket that skipped VaultGate (section 2.2) it must say it was approved **without** the VaultGate check.
+- [ ] *"Is PAY-2 a standard change? Does it need the CAB?"* → lane + the exact reasons (with Change Autopilot on).
+- [ ] *"Who wrote and who reviewed the code for PAY-1?"* → the pull request, author, reviewers; for a self-reviewed PR it says the review was **not independent**.
+- [ ] *"How was PAY-1 reviewed before it was approved?"* → who opened the Review room, which sections, how long, notes, observations.
+- [ ] As an **admin**: *"Answer these audit requests: 1) all payments changes in Q4 2026 2) all OPS changes"* → it first **shows the CSV it built**, then OK / EXCEPTION / GAP / INVALID per request. A GAP is never called OK.
+- [ ] As an **admin**: *"Did any approval skip VaultGate?"* → count and list.
+- [ ] As a **non-admin**, the last two are refused politely (admin only).
+- [ ] The agent's suggested starters include *"Who wrote and who reviewed the code for this release?"* and *"Did any approval skip VaultGate?"*.
+
+## 5g. Fresh-install behaviour for code evidence
+
+- [ ] With **no** code evidence secret generated, a HIGH-risk release with no attestation is **not blocked**; the panel shows an information note "code evidence is not set up yet…", and Home shows the secret as a setup step.
+- [ ] After generating the secret (Settings → Code evidence), the same release **is** blocked until CI sends signed evidence.
+- [ ] Settings → Change control → add a freeze window with a bad date (e.g. "tomorrow") → **Save** shows a clear error ("start and end must look like 2026-12-30 18:30"); nothing is silently dropped.
+
 ---
 
 ## 6. Things that must still work (quick regression)
@@ -250,8 +287,8 @@ Added after the first checklist. Approvers review as they see fit; VaultGate onl
 - [ ] Self-approval still blocked (creator of PAY-1 can't approve it).
 - [ ] Independent approval still writes a **receipt** comment and the panel shows "Cleared to ship" with Receipt #N.
 - [ ] Editing the ticket description after approval → "Changed after approval" (red) and a Jira comment.
-- [ ] Admin → **Receipt chain** tab: chain intact. With **Demo mode** on: Tamper → chain broken → Restore → intact.
-- [ ] Admin → **Audit Room**: scorecard loads; Publish creates/updates the Confluence page.
+- [ ] Admin → **Approvals → Receipt chain**: chain intact. With **Demo mode** on (Settings → Advanced): Tamper → chain broken → Restore → intact.
+- [ ] Admin → **Audit → Audit Room**: scorecard loads; Publish creates/updates the Confluence page.
 - [ ] Rovo agent **VaultGate** still answers "Is PAY-1 cleared to ship?".
 - [ ] The deploy output still says **"eligible for the Runs on Atlassian program"**.
 
