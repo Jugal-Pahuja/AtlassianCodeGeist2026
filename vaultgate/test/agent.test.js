@@ -151,3 +151,48 @@ test('answer-audit-requests and list-bypasses: admin only, fixed rules, GAP neve
   assert.equal(list.count, 1);
   assert.equal(list.bypasses[0].issueKey, 'OPS-1');
 });
+
+/* ------------------------------ Rovo skills ------------------------------ */
+
+import { existsSync } from 'node:fs';
+
+/** Tiny frontmatter reader for SKILL.md (top-level "key: value" lines only). */
+function frontmatter(text) {
+  const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
+  assert.ok(m, 'SKILL.md starts with a --- frontmatter block');
+  const fields = {};
+  for (const line of m[1].split('\n')) {
+    const kv = /^([a-z-]+):\s*(.*)$/.exec(line);
+    if (kv) fields[kv[1]] = kv[2];
+  }
+  return { fields, body: m[2] };
+}
+
+test('Rovo skills follow Atlassian\'s rules: names, descriptions, tools, agent wiring', () => {
+  const text = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
+  // Read the rovo:skill entries without a YAML dependency: key, dir and tool list.
+  const block = text.slice(text.indexOf('  rovo:skill:'), text.indexOf('  # F9 + F11'));
+  const skills = block.split('    - key: ').slice(1).map((chunk) => ({
+    key: chunk.split('\n')[0].trim(),
+    dir: /dir: (\S+)/.exec(chunk)[1],
+    tools: [...chunk.matchAll(/^\s{10}- (\S+)$/gm)].map((x) => x[1]),
+  }));
+  assert.equal(skills.length, 2);
+  const actionKeys = new Set([...text.matchAll(/^    - key: (\S+)\n      name: /gm)].map((x) => x[1]));
+  for (const s of skills) {
+    const file = new URL(`../${s.dir}/SKILL.md`, import.meta.url);
+    assert.ok(existsSync(file), `${s.dir}/SKILL.md exists`);
+    const { fields, body } = frontmatter(readFileSync(file, 'utf8'));
+    assert.equal(fields.name, s.dir.split('/').pop(), 'name matches the directory');
+    assert.match(fields.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+    assert.ok(fields.name.length <= 55);
+    assert.ok(fields.description.length >= 50 && fields.description.length <= 1024);
+    const allowed = fields['allowed-tools'].split(' ');
+    for (const t of s.tools) {
+      assert.ok(actionKeys.has(t), `${s.key}: ${t} is an action in this app`);
+      assert.ok(allowed.includes(t), `${s.key}: allowed-tools includes ${t}`);
+    }
+    assert.ok(body.split('\n').length <= 500, 'SKILL.md body is at most 500 lines');
+    assert.match(text, new RegExp(`skills:[\\s\\S]*- ${s.key}`), `${s.key} is given to the agent`);
+  }
+});

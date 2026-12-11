@@ -90,6 +90,31 @@ modules:
         - get-code-evidence
         - get-review-record
 
+  # Rovo skills: step-by-step procedures the VaultGate agent follows, built
+  # only from VaultGate's own actions (decisions stay with the fixed rules).
+  rovo:skill:
+    - key: release-approval-check
+      source:
+        dir: skills/release-approval-check
+      dependencies:
+        tools:
+          - check-release
+          - can-i-approve
+          - get-code-evidence
+          - get-change-lane
+          - find-approvers
+          - get-review-record
+    - key: audit-evidence-answering
+      source:
+        dir: skills/audit-evidence-answering
+      dependencies:
+        tools:
+          - answer-audit-requests
+          - audit-summary
+          - search-receipts
+          - pick-audit-sample
+          - list-bypasses
+
   # F9 + F11: Rovo agent for auditors and release managers. Decisions come
   # from deterministic actions; Rovo only words the answer.
   rovo:agent:
@@ -98,6 +123,9 @@ modules:
       description: Checks whether releases are cleared, finds independent approvers and answers auditor questions with tamper-proof receipts.
       icon: resource:icons;shield.svg
       prompt: resource:agent;prompt.txt
+      skills:
+        - release-approval-check
+        - audit-evidence-answering
       conversationStarters:
         - Is this release cleared to ship?
         - Who wrote and who reviewed the code for this release?
@@ -479,6 +507,15 @@ app:
       required: true
     confluence:
       required: false
+  # Required for apps with a rovo:mcp module (identifies the app's tools to
+  # Rovo and AI agents). Limits: tag <= 8 chars, description <= 100 chars,
+  # keywords <= 50 chars combined.
+  rovo:
+    tag: vgate
+    description: Two-person rule for bank releases. Checks who touched the work and proves every approval.
+    keywords:
+      - release-approval
+      - segregation-of-duties
 
 permissions:
   scopes:
