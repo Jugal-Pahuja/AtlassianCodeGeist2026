@@ -201,7 +201,8 @@ resolver.define('getOverview', async ({ payload, context }) => {
       previousSeq: lastReceipt.seq,
       movedTo: state.movedTo || null,
       at: state.since,
-      reason: (state.drift || []).at(-1)?.summary || 'Changed after approval',
+      reason: state.withdrawn ? `Moved back to "${state.withdrawn.to}"` : ((state.drift || []).at(-1)?.summary || 'Changed after approval'),
+      withdrawn: state.withdrawn || null,
     } : null,
     receipt: latest ? {
       seq: latest.seq,

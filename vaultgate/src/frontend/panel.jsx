@@ -736,7 +736,16 @@ const Panel = () => {
       )}
 
       {/* F4 re-approval: the release changed after approval and was sent back. */}
-      {data.reopened && !receipt && (
+      {data.reopened?.withdrawn && !receipt && (
+        <SectionMessage appearance="warning" title="Approval withdrawn">
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            {data.reopened.withdrawn.by ? <User accountId={data.reopened.withdrawn.by} /> : <Text>Someone</Text>}
+            <Text>{`moved this ticket back to "${data.reopened.withdrawn.to}" on ${when(data.reopened.withdrawn.at)}.`}</Text>
+          </Inline>
+          <Text>{`Receipt #${data.reopened.previousSeq} no longer counts. This release needs a fresh independent approval before it can ship.`}</Text>
+        </SectionMessage>
+      )}
+      {data.reopened && !data.reopened.withdrawn && !receipt && (
         <SectionMessage appearance="information" title="Sent back for re-approval">
           <Text>
             {`${data.reopened.reason}. Receipt #${data.reopened.previousSeq} no longer covers this release${data.reopened.movedTo ? `, so VaultGate moved it back to "${data.reopened.movedTo}"` : ''}. Any independent person can approve it again, including the previous approver if they didn't make the change.`}

@@ -157,7 +157,8 @@ test('answer-audit-requests and list-bypasses: admin only, fixed rules, GAP neve
 import { existsSync } from 'node:fs';
 
 /** Tiny frontmatter reader for SKILL.md (top-level "key: value" lines only). */
-function frontmatter(text) {
+function frontmatter(raw) {
+  const text = raw.replace(/\r\n/g, '\n'); // Windows checkouts (core.autocrlf) use CRLF
   const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
   assert.ok(m, 'SKILL.md starts with a --- frontmatter block');
   const fields = {};
@@ -169,7 +170,7 @@ function frontmatter(text) {
 }
 
 test('Rovo skills follow Atlassian\'s rules: names, descriptions, tools, agent wiring', () => {
-  const text = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
+  const text = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   // Read the rovo:skill entries without a YAML dependency: key, dir and tool list.
   const block = text.slice(text.indexOf('  rovo:skill:'), text.indexOf('  # F9 + F11'));
   const skills = block.split('    - key: ').slice(1).map((chunk) => ({

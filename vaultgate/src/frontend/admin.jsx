@@ -111,6 +111,42 @@ const HeatTable = ({ rows, label }) => (
   />
 );
 
+const changeCard = xcss({ backgroundColor: 'color.background.neutral.subtle', borderColor: 'color.border', borderWidth: 'border.width', borderStyle: 'solid', borderRadius: 'border.radius', padding: 'space.150' });
+
+/** F17: the proposed settings changes, one readable card per setting. */
+const ProposalChanges = ({ items }) => (
+  <Stack space="space.100">
+    <Text weight="bold">{`What will change (${items.length} ${items.length === 1 ? 'setting' : 'settings'})`}</Text>
+    {items.map((c) => (
+      <Box key={c.key} xcss={changeCard}>
+        <Stack space="space.075">
+          <Text weight="semibold">{c.label}</Text>
+          {(c.kind === 'switch' || c.kind === 'value') && (
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <Lozenge>{c.from}</Lozenge>
+              <Text>→</Text>
+              <Lozenge appearance={c.kind === 'switch' ? (c.to === 'On' ? 'success' : 'removed') : 'inprogress'} isBold>{c.to}</Lozenge>
+            </Inline>
+          )}
+          {c.kind === 'list' && (
+            <Stack space="space.050">
+              {c.added.map((t, i) => <Inline key={`a${i}`} space="space.100" alignBlock="center"><Lozenge appearance="success">Added</Lozenge><Text>{t}</Text></Inline>)}
+              {c.removed.map((t, i) => <Inline key={`r${i}`} space="space.100" alignBlock="center"><Lozenge appearance="removed">Removed</Lozenge><Text>{t}</Text></Inline>)}
+              {!c.added.length && !c.removed.length && <Text size="small">Order changed only.</Text>}
+            </Stack>
+          )}
+          {c.kind === 'people' && (
+            <Stack space="space.050">
+              {c.added.map((id) => <Inline key={`a${id}`} space="space.100" alignBlock="center"><Lozenge appearance="success">Added</Lozenge><User accountId={id} /></Inline>)}
+              {c.removed.map((id) => <Inline key={`r${id}`} space="space.100" alignBlock="center"><Lozenge appearance="removed">Removed</Lozenge><User accountId={id} /></Inline>)}
+            </Stack>
+          )}
+        </Stack>
+      </Box>
+    ))}
+  </Stack>
+);
+
 const Admin = () => {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -1371,7 +1407,7 @@ const Admin = () => {
         <SectionMessage appearance="warning" title={`Settings change waiting for a second admin: ${data.proposal.label}`}>
           <Stack space="space.100">
             <Inline space="space.050" alignBlock="center"><Text>Proposed by</Text><User accountId={data.proposal.proposedBy} /><Text>{when(data.proposal.at)}</Text></Inline>
-            {(data.proposal.text || []).map((t, i) => <Text key={i} size="small">{`• ${t}`}</Text>)}
+            {data.proposal.items ? <ProposalChanges items={data.proposal.items} /> : (data.proposal.text || []).map((t, i) => <Text key={i} size="small">{`• ${t}`}</Text>)}
             <Inline space="space.100">
               <LoadingButton appearance="primary" isLoading={busy === 'approve'} isDisabled={data.proposal.proposedBy === data.viewerId}
                 onClick={() => run('approve', async () => { await invoke('approveSettings', { id: data.proposal.id }); load(); })}>Approve change</LoadingButton>

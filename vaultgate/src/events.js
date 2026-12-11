@@ -227,6 +227,7 @@ async function sendBackForReapproval(issueKey, seq, config) {
     state: 'REOPENED',
     receiptSeq: seq,
     movedTo: moved.to,
+    withdrawn: null,
     since: new Date().toISOString(),
     history: [...((current && current.history) || []), { from: current?.state || null, to: 'REOPENED', at: new Date().toISOString(), note: `Moved back to "${moved.to}" for re-approval` }].slice(-50),
   });
@@ -269,6 +270,53 @@ async function handleTicketEdit(event, config) {
   }
 }
 
+/**
+ * An approved ticket was moved BACKWARDS (to a "to do" status such as
+ * Backlog, or back to the status it was approved from). Moving it back is
+ * allowed (someone found a problem), but the old approval must stop
+ * counting: otherwise the work could be changed and pushed forward again
+ * under the old receipt. The receipt itself stays in the chain as history.
+ * Moving forward (e.g. to Done or an in-release status) keeps the approval.
+ * Returns true when the approval was withdrawn.
+ */
+async function handlePulledBack(event) {
+  const issueKey = event.issue.key;
+  const seq = (await getActive())[issueKey];
+  if (!seq) return false;
+  const item = (event.changelog?.items || []).find((i) => i.fieldId === 'status' || i.field === 'status');
+  if (!item) return false;
+  const toId = item.to ? String(item.to) : null;
+  if (toId && (await getGuardedStatuses()).includes(toId)) return false;
+  const category = event.issue.fields?.status?.statusCategory?.key;
+  if (category === 'done') return false;
+  const receipt = await getReceipt(seq);
+  const approvedFrom = String(receipt?.transition?.from || '').toLowerCase();
+  const movedTo = item.toString || event.issue.fields?.status?.name || 'an earlier status';
+  const backwards = category === 'new' || (approvedFrom && approvedFrom === String(movedTo).toLowerCase());
+  if (!backwards) return false;
+
+  const at = event.eventCreatedDate || new Date().toISOString();
+  await deactivate(issueKey);
+  const current = await getState(issueKey);
+  await setState(issueKey, {
+    ...(current || { drift: [] }),
+    state: 'REOPENED',
+    receiptSeq: seq,
+    movedTo,
+    since: at,
+    withdrawn: { by: event.atlassianId || null, from: item.fromString || null, to: movedTo, at },
+    history: [...((current && current.history) || []), { from: current?.state || null, to: 'REOPENED', at, note: `Approval withdrawn: moved back to "${movedTo}"` }].slice(-50),
+  });
+  await addAppComment(issueKey, [
+    adf.paragraph(
+      adf.text('↩️ '), adf.bold('VaultGate: approval withdrawn.'), adf.text(' '),
+      ...(event.atlassianId ? [adf.mention(event.atlassianId)] : [adf.text('Someone')]),
+      adf.text(` moved this ticket back to "${movedTo}", so receipt #${seq} no longer counts. It needs a fresh independent approval before it can ship.`),
+    ),
+  ]);
+  return true;
+}
+
 export async function onIssueUpdated(event) {
   if (event.selfGenerated) return; // ignore VaultGate's own comments/properties
   const config = await getConfig();
@@ -279,6 +327,8 @@ export async function onIssueUpdated(event) {
     if (approved) return;
     // Hard lock: reached a guarded (approval) status without VaultGate?
     if (await detectBypass(event)) return;
+    // Pulled back (e.g. to Backlog) while approved -> the approval is withdrawn.
+    if (await handlePulledBack(event)) return;
     // Moved to a "done" status while approved -> shipped; the approval is used up.
     if (event.issue.fields?.status?.statusCategory?.key === 'done') {
       const active = await getActive();

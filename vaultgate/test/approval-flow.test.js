@@ -337,6 +337,40 @@ test('F4: moving to Done marks the release shipped (no more drift alerts)', asyn
   assert.equal((await kvs.get('state:PAY-1')).state, 'SHIPPED');
 });
 
+test('F4: pulling an approved release back to Backlog withdraws the approval', async () => {
+  await approve('PAY-1', 'rahul');
+  await onIssueUpdated(statusEvent('PAY-1', 'dev', 'Backlog', 'new'));
+  const state = await kvs.get('state:PAY-1');
+  assert.equal(state.state, 'REOPENED');
+  assert.equal(state.withdrawn.by, 'dev');
+  assert.equal(state.withdrawn.to, 'Backlog');
+  assert.equal((await kvs.get('active'))['PAY-1'], undefined);
+  assert.ok(fake.site.comments.some((c) => /approval withdrawn/.test(JSON.stringify(c.body))));
+  // The receipt stays in the chain as history; the panel no longer says "cleared".
+  const o = await call('getOverview', { issueKey: 'PAY-1' }, 'rahul');
+  assert.equal(o.receipt, null);
+  assert.equal(o.reopened.previousSeq, 1);
+  assert.equal(o.reopened.withdrawn.to, 'Backlog');
+  // A fresh independent approval writes a new receipt.
+  const v = await approve('PAY-1', 'rahul');
+  assert.equal(v.result, true);
+  assert.equal((await kvs.get('state:PAY-1')).state, 'CLEARED');
+  assert.equal((await kvs.get('active'))['PAY-1'], 2);
+});
+
+test('F4: moving back to the status it was approved from also withdraws it', async () => {
+  await approve('PAY-1', 'rahul');
+  await onIssueUpdated(statusEvent('PAY-1', 'dev', 'Ready for approval', 'indeterminate'));
+  assert.equal((await kvs.get('state:PAY-1')).state, 'REOPENED');
+});
+
+test('F4: moving forward to another in-progress status keeps the approval', async () => {
+  await approve('PAY-1', 'rahul');
+  await onIssueUpdated(statusEvent('PAY-1', 'dev', 'Deploying', 'indeterminate'));
+  assert.equal((await kvs.get('state:PAY-1')).state, 'CLEARED');
+  assert.equal((await kvs.get('active'))['PAY-1'], 1);
+});
+
 /* ---------------------------- F5 / F6 panel ---------------------------- */
 
 test('F5/F6: panel overview for a blocked viewer explains why and suggests independent approvers', async () => {
