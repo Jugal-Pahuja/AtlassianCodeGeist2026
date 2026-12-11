@@ -33,7 +33,7 @@ before(async () => {
   app = await import('../src/index.js');
   ({ validate } = await import('../src/validator.js'));
   ({ onIssueUpdated } = await import('../src/events.js'));
-  code = await import('../src/lib/code.js');
+  code = await import('../src/lib/change/code.js');
 });
 
 const user = (accountId) => ({ accountId, accountType: 'atlassian' });
@@ -195,4 +195,35 @@ test('Rovo skills follow Atlassian\'s rules: names, descriptions, tools, agent w
     assert.ok(body.split('\n').length <= 500, 'SKILL.md body is at most 500 lines');
     assert.match(text, new RegExp(`skills:[\\s\\S]*- ${s.key}`), `${s.key} is given to the agent`);
   }
+});
+
+/* --------------------------- developer tools --------------------------- */
+
+test('my-releases: the caller\'s open tickets, searched as the caller, with status and next step', async () => {
+  fake.site.searchResults['currentUser()'] = ['OPS-1', 'SEC-2'];
+  fake.site.issues['SEC-2'] = { key: 'SEC-2', id: '70002', fields: { summary: 'Secret', status: { name: 'Ready' } } };
+  fake.site.privateIssues['SEC-2'] = ['someone-else'];
+  kvs.store.set('state:OPS-1', { state: 'REOPENED', drift: [] });
+  const r = await action('myReleases', {}, 'rahul');
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.releases.map((x) => x.issueKey), ['OPS-1'], 'tickets the caller cannot see are never listed');
+  assert.equal(r.releases[0].vaultgateState, 'REOPENED');
+  assert.match(r.releases[0].nextStep, /fresh independent approval/);
+  assert.equal(fake.site.searchesAs.at(-1), 'user');
+  assert.equal((await action('myReleases', { projectKey: 'bad key!' }, 'rahul')).ok, false);
+});
+
+test('what-changed-after-approval: what changed, by whom and when; nothing when clean', async () => {
+  const clean = await action('whatChangedAfterApproval', { issueKey: 'OPS-1' }, 'rahul');
+  assert.equal(clean.changedAfterApproval, false);
+  kvs.store.set('state:OPS-1', {
+    state: 'REOPENED', movedTo: 'In Progress',
+    drift: [{ type: 'page', title: 'Payment spec', approvedVersion: 2, newVersion: 3, summary: 'Spec edited after approval', by: 'priya', at: '2026-12-01T10:00:00Z', receiptSeq: 4 }],
+  });
+  const r = await action('whatChangedAfterApproval', { issueKey: 'OPS-1' }, 'rahul');
+  assert.equal(r.changedAfterApproval, true);
+  assert.equal(r.changes[0].what, 'Linked spec');
+  assert.equal(r.changes[0].newVersion, 3);
+  assert.equal(r.changes[0].by, 'priya');
+  assert.equal(r.sentBackTo, 'In Progress');
 });

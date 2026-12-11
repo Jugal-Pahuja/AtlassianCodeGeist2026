@@ -12,21 +12,21 @@
  * No Forge LLM is used: all answers are computed by fixed rules.
  */
 import { kvs } from '@forge/kvs';
-import { getConfig } from './lib/config.js';
-import { assess, decide } from './lib/gate.js';
-import { getState } from './lib/state.js';
-import { getReceiptsForIssue, loadAllReceipts, isReleaseReceipt } from './lib/receipts.js';
-import { templateLabel } from './lib/autopilot.js';
-import { parseRequests, answerRequests } from './lib/auditor.js';
-import { loadStates } from './lib/board.js';
-import { matchProtectedPaths } from './lib/policy.js';
-import { findApprovers, handoverNote } from './lib/approvers.js';
-import { findBuddyRings } from './lib/insights.js';
-import { buildScorecard, searchReceipts, pickSample } from './lib/audit.js';
-import { registerCommit, reportDeployment } from './lib/shipcheck.js';
-import { findAffectedReleases, draftTasks } from './lib/radar.js';
-import { getBreakGlassLog } from './lib/breakglass.js';
-import { assertUserCanViewIssue, assertJiraAdmin } from './lib/jira.js';
+import { getConfig } from './lib/rules/config.js';
+import { assess, decide } from './lib/rules/gate.js';
+import { getState } from './lib/rules/state.js';
+import { getReceiptsForIssue, loadAllReceipts, isReleaseReceipt } from './lib/record/receipts.js';
+import { templateLabel } from './lib/change/autopilot.js';
+import { parseRequests, answerRequests } from './lib/record/auditor.js';
+import { loadStates } from './lib/reports/board.js';
+import { matchProtectedPaths } from './lib/rules/policy.js';
+import { findApprovers, handoverNote } from './lib/change/approvers.js';
+import { findBuddyRings } from './lib/reports/insights.js';
+import { buildScorecard, searchReceipts, pickSample } from './lib/record/audit.js';
+import { registerCommit, reportDeployment } from './lib/change/shipcheck.js';
+import { findAffectedReleases, draftTasks } from './lib/reports/radar.js';
+import { getBreakGlassLog } from './lib/change/breakglass.js';
+import { assertUserCanViewIssue, assertJiraAdmin, searchIssuesAsUser } from './lib/atlassian/jira.js';
 
 const KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
 
@@ -89,6 +89,69 @@ export const checkRelease = safe(async (payload, context) => {
     codeEvidence: a.evidence.code?.available
       ? `${a.evidence.code.prs.length} pull request(s); ${a.evidence.code.findings.length ? 'code review NOT independent' : 'code review independent'}`
       : (a.needsCode ? 'REQUIRED but missing' : 'none'),
+  };
+});
+
+/* --------------------------- for developers (any user) --------------------------- */
+
+// What each VaultGate state means for the person, and what to do next.
+const NEXT_STEP = {
+  NOT_APPROVED: 'Not approved yet. Ask an independent person to approve it (check-release says who can).',
+  CLEARED: 'Approved by an independent person. Cleared to ship.',
+  TEMPORARY: 'Approved with an emergency override. A security review is due.',
+  DRIFT: 'Changed after approval, so the approval no longer counts. It needs a fresh independent approval.',
+  REOPENED: 'Changed after approval and sent back. It needs a fresh independent approval.',
+  EXPIRED: 'The approval expired before shipping. Ask for a new approval.',
+  SHIPPED: 'Shipped.',
+  MISMATCH: 'The code that went live is not the code that was approved. Raise it with the release manager.',
+  BYPASSED: 'It reached an approval status WITHOUT the VaultGate check. It is not a valid approval.',
+};
+
+/**
+ * "What's blocking my releases?" The caller's open tickets (assigned to or
+ * reported by them), searched AS THE CALLER, with VaultGate's status and the
+ * next step. Read-only; uses stored status, so it is fast.
+ */
+export const myReleases = safe(async (payload) => {
+  const project = String(payload.projectKey || '').trim().toUpperCase();
+  if (project && !/^[A-Z][A-Z0-9_]{0,19}$/.test(project)) throw new Error('Give a Jira project key like PAY, or leave it empty.');
+  const scope = project ? `project = "${project}" AND ` : '';
+  const issues = await searchIssuesAsUser(`${scope}(assignee = currentUser() OR reporter = currentUser()) AND statusCategory != Done ORDER BY updated DESC`, ['summary', 'status'], 20);
+  const releases = await Promise.all(issues.map(async (i) => {
+    const st = await getState(i.key);
+    const state = st?.state || 'NOT_APPROVED';
+    return { issueKey: i.key, summary: i.fields?.summary || '', jiraStatus: i.fields?.status?.name || null, vaultgateState: state, nextStep: NEXT_STEP[state] || '' };
+  }));
+  return { ok: true, count: releases.length, releases, note: releases.length ? undefined : 'No open tickets assigned to or reported by you.' };
+});
+
+/**
+ * "Why was PAY-12 sent back / flagged?" What changed after approval: which
+ * spec or ticket field, which version, who, when. Read-only.
+ */
+export const whatChangedAfterApproval = safe(async (payload) => {
+  const issueKey = issueKeyFrom(payload);
+  await assertUserCanViewIssue(issueKey);
+  const st = await getState(issueKey);
+  const changes = (st?.drift || []).map((d) => ({
+    what: d.type === 'page' ? 'Linked spec' : 'Ticket',
+    title: d.title || undefined,
+    approvedVersion: d.approvedVersion || undefined,
+    newVersion: d.newVersion || undefined,
+    fields: d.fields || undefined,
+    summary: d.summary,
+    by: d.by || null,
+    at: d.at,
+    afterReceipt: d.receiptSeq || null,
+  }));
+  return {
+    ok: true,
+    issueKey,
+    vaultgateState: st?.state || 'NOT_APPROVED',
+    changedAfterApproval: changes.length > 0,
+    changes,
+    sentBackTo: st?.state === 'REOPENED' ? (st.movedTo || null) : undefined,
+    note: changes.length ? 'The approval no longer covers these changes. An independent person must approve the current version.' : 'Nothing was changed after approval.',
   };
 });
 

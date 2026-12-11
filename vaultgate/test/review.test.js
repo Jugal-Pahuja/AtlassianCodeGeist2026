@@ -34,9 +34,9 @@ before(async () => {
   ({ validate } = await import('../src/validator.js'));
   ({ onIssueUpdated } = await import('../src/events.js'));
   ({ handler: defs } = await import('../src/resolvers.js'));
-  review = await import('../src/lib/review.js');
-  auditor = await import('../src/lib/auditor.js');
-  receiptsLib = await import('../src/lib/receipts.js');
+  review = await import('../src/lib/change/review.js');
+  auditor = await import('../src/lib/record/auditor.js');
+  receiptsLib = await import('../src/lib/record/receipts.js');
 });
 
 /* ------------------------------ test site ------------------------------ */

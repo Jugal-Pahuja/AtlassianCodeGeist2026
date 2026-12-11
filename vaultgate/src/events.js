@@ -8,17 +8,17 @@
  *  - Confluence "page updated":
  *      linked spec edited after approval -> record drift with versions (F4).
  */
-import { getConfig } from './lib/config.js';
-import { appendReceipt, getActive, getReceipt, peekPending, clearPending, deactivate, getGuardedStatuses, getReceiptsForIssue } from './lib/receipts.js';
-import { addDrift, transitionState, setState, getState } from './lib/state.js';
-import { addAppComment, adf, transitionIssueToStatus } from './lib/jira.js';
-import { unique } from './lib/util.js';
+import { getConfig } from './lib/rules/config.js';
+import { appendReceipt, getActive, getReceipt, peekPending, clearPending, deactivate, getGuardedStatuses, getReceiptsForIssue } from './lib/record/receipts.js';
+import { addDrift, transitionState, setState, getState } from './lib/rules/state.js';
+import { addAppComment, adf, transitionIssueToStatus } from './lib/atlassian/jira.js';
+import { unique } from './lib/rules/util.js';
 import { kvs } from '@forge/kvs';
-import { ruleTagsFor } from './lib/packs.js';
-import { clearSignoffs, assess, logBlock } from './lib/gate.js';
-import { markBreakGlassUsed } from './lib/breakglass.js';
-import { findApprovers, handoverNote } from './lib/approvers.js';
-import { reviewObservations } from './lib/review.js';
+import { ruleTagsFor } from './lib/record/packs.js';
+import { clearSignoffs, assess, logBlock } from './lib/rules/gate.js';
+import { markBreakGlassUsed } from './lib/change/breakglass.js';
+import { findApprovers, handoverNote } from './lib/change/approvers.js';
+import { reviewObservations } from './lib/change/review.js';
 
 /** Build the permanent receipt from the validator's snapshot. */
 function buildReceipt(pending, event, config = {}) {

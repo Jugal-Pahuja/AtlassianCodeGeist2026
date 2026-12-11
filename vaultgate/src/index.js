@@ -6,9 +6,10 @@ export { validate } from './validator.js';
 export { validateReview } from './reviewValidator.js';
 export { onIssueUpdated, onPageUpdated } from './events.js';
 export { sweep, unfreeze, hourly, weekly } from './scheduled.js';
-export { onConnectionChange } from './lib/twg.js';
+export { onConnectionChange } from './lib/atlassian/twg.js';
 export {
   checkRelease, getBankRules, registerAiChange, findApproversAction, auditSummary, searchReceiptsAction,
   canIApprove, registerCommitAction, reportDeploymentAction, findAffectedReleasesAction, draftRuleTasksAction, pickAuditSampleAction,
   getChangeLane, getCodeEvidence, getReviewRecord, answerAuditRequestsAction, listBypassesAction,
+  myReleases, whatChangedAfterApproval,
 } from './actions.js';

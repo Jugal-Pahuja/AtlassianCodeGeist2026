@@ -3,7 +3,7 @@
 This list covers everything added from **6 to 11 Dec 2026** (commits `bfb7195`, `11bc490` and `ddf6d1b`).
 Tick each box as you go. If something fails, note **what you did, what you expected, what you saw**, and take a screenshot.
 
-Automated tests already pass (`cd vaultgate && npm test` → **160 passing**). This checklist is about checking it on the **real Jira site**.
+Automated tests already pass (`cd vaultgate && npm test` → **162 passing**). This checklist is about checking it on the **real Jira site**.
 
 - **Site:** https://one-atlas-zsuy.atlassian.net
 - **Environment:** development (deploy the latest `main` first; the deploy output must still say "eligible for the Runs on Atlassian program")
@@ -292,6 +292,12 @@ Open Rovo chat → pick the **VaultGate** agent. Every answer must come from Vau
 - [ ] **Audit answers** list failed controls as "VG-SOD-1: …"; the published Confluence response has a "Controls tested" table.
 - [ ] **Readiness suggestions:** a ticket with an open "is blocked by" link shows **Suggested: No open blocking tickets (OPS-9)**; a linked spec with unticked checklist items shows **Suggested: Spec checklist complete**. Neither blocks approval.
 - [ ] **Find tickets** buttons on Home open Jira search with the right JQL (e.g. Changed after approval → `vaultgateState = "DRIFT"`).
+
+## 5i. Developer tools (Rovo agent and MCP)
+
+- [ ] Rovo → VaultGate agent: **"What's blocking my releases?"** → lists your open tickets with VaultGate status and a next step; tickets you can't see never appear.
+- [ ] **"Why was PAY-1 sent back?"** (after editing its spec post-approval) → says which spec and version changed, who, when, and that it needs a fresh independent approval. On a clean ticket: "Nothing was changed after approval."
+- [ ] Optional (MCP bonus): a site admin exposes VaultGate's tools to external AI clients; connect an MCP-capable coding assistant to `https://mcp.atlassian.com/forge/<app id>` following `vaultgate/integrations/coding-assistants/README.md`, then run: get rules → register AI change → "can I approve PAY-1?" → **NO**.
 
 ---
 

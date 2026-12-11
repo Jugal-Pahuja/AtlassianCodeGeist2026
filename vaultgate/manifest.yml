@@ -89,6 +89,8 @@ modules:
         - get-change-lane
         - get-code-evidence
         - get-review-record
+        - my-releases
+        - what-changed-after-approval
 
   # Rovo skills: step-by-step procedures the VaultGate agent follows, built
   # only from VaultGate's own actions (decisions stay with the fixed rules).
@@ -148,6 +150,8 @@ modules:
         - get-review-record
         - answer-audit-requests
         - list-bypasses
+        - my-releases
+        - what-changed-after-approval
 
   action:
     - key: check-release
@@ -394,6 +398,28 @@ modules:
           type: string
           required: false
           description: The release ticket key, for example PAY-12. Leave empty to use the issue being viewed.
+    - key: my-releases
+      name: My releases
+      function: act-my-releases
+      actionVerb: GET
+      description: Lists the open Jira tickets assigned to or reported by the person asking, with VaultGate's status for each (not approved, cleared, changed after approval, sent back, bypassed...) and the next step. Use for "what's blocking my releases?".
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Limit to one Jira project, e.g. PAY. Leave empty for all projects.
+    - key: what-changed-after-approval
+      name: What changed after approval
+      function: act-what-changed
+      actionVerb: GET
+      description: Explains why a release was flagged or sent back - what changed after it was approved (which linked spec and version, or which ticket fields), who changed it and when.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The release ticket key, for example PAY-12. Leave empty to use the issue being viewed.
     - key: answer-audit-requests
       name: Answer audit requests
       function: act-audit-requests
@@ -485,6 +511,10 @@ modules:
       handler: index.answerAuditRequestsAction
     - key: act-bypasses
       handler: index.listBypassesAction
+    - key: act-my-releases
+      handler: index.myReleases
+    - key: act-what-changed
+      handler: index.whatChangedAfterApproval
 
 resources:
   - key: panel

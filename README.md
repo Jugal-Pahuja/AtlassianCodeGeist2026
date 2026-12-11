@@ -198,7 +198,7 @@ Each bank maps them to its own control library.
 ```bash
 cd vaultgate
 npm install
-npm test                 # 160 automated tests
+npm test                 # 162 automated tests
 forge deploy -e development
 forge install -e development --site <your-site>.atlassian.net --product jira
 ```
@@ -240,11 +240,12 @@ A full manual test plan is in [`MANUAL_TEST_CHECKLIST.md`](MANUAL_TEST_CHECKLIST
 
 ## 9. Rovo agent, skills and MCP
 
-**Rovo agent "VaultGate"** answers from VaultGate's rules (16 tools), for example:
+**Rovo agent "VaultGate"** answers from VaultGate's rules (18 tools), for example:
 - *Is PAY-12 cleared to ship? Can I approve it? Who can?*
 - *Who wrote and who reviewed the code for PAY-12? Is the review independent?*
 - *Is PAY-12 a standard change? Does it need the CAB?*
 - *How was PAY-12 reviewed before approval?*
+- *What's blocking my releases?* / *Why was PAY-12 sent back?*
 - *Answer these audit requests…* / *Did any approval skip VaultGate?* (admins)
 
 **Rovo skills**: `release-approval-check` (step-by-step approval check) and `audit-evidence-answering`.
@@ -254,7 +255,12 @@ remote MCP endpoint, `https://mcp.atlassian.com/forge/<app id>`, after a site ad
 tools for the app. An AI coding assistant can then:
 - call `get-bank-rules` before editing protected code,
 - call `register-ai-change` after writing code, so the requester cannot approve that release,
-- call `check-release` before suggesting a merge or deploy.
+- call `check-release` before suggesting a merge or deploy,
+- answer *"what's blocking my releases?"* (`my-releases`) and *"why was PAY-12 sent back?"*
+  (`what-changed-after-approval`).
+
+AI tools can read and register AI-written code; they can **never** approve, submit code evidence or
+change settings. Setup steps for banks: [`vaultgate/integrations/coding-assistants`](vaultgate/integrations/coding-assistants).
 
 Write actions ask the user to confirm. Every call runs with the calling user's own permissions.
 
@@ -282,12 +288,13 @@ evidence once the secret is set up.
 ```
 Jira workflow transition ──► validator.js ─┐
 Issue / page events ───────► events.js ────┤
-Issue panel / admin (UI Kit) ► resolvers.js ┼──► lib/gate.js  (assess + decide, pure rules)
+Issue panel / admin (UI Kit) ► resolvers.js ┼──► lib/rules/gate.js  (assess + decide, pure rules)
 Rovo agent / skills / MCP ──► actions.js ───┤        │
-Scheduled jobs ────────────► scheduled.js ─┘        ├─ lib/evidence.js  (ticket, links, specs, code)
-                                                     ├─ lib/sod.js, policy.js, autopilot.js, code.js
-                                                     ├─ lib/receipts.js (chain), anchor.js, audit.js
-                                                     └─ lib/controls.js, selftest.js, auditor.js
+Scheduled jobs ────────────► scheduled.js ─┘        ├─ rules/      evidence, SoD, policy, config, locks, controls
+                                                     ├─ change/     code evidence, Review room, CAB, emergencies
+                                                     ├─ record/     receipt chain, anchor, audit, self-test
+                                                     ├─ reports/    Home, insights, risk board, replay, trace
+                                                     └─ atlassian/  Jira, Confluence, Teamwork Graph APIs
 ```
 
 - **Runtime:** Forge, Node.js 24, arm64. **UI:** Forge UI Kit (`src/frontend`).
@@ -295,7 +302,7 @@ Scheduled jobs ────────────► scheduled.js ─┘      
 - **Status in Jira:** issue property `vaultgate` (searchable: `vaultgateState = "DRIFT"`).
 - **Forge modules:** `jira:issuePanel`, `jira:adminPage`, 2 × `jira:workflowValidator`,
   `jira:entityProperty`, event `trigger`s, `scheduledTrigger`s, `rovo:agent`, `rovo:skill`, `rovo:mcp`,
-  17 `action`s, `graph:connector`.
+  19 `action`s, `graph:connector`.
 - **Permissions:** `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:page:confluence`,
   `read:confluence-content.summary`, `read:space:confluence`, `write:page:confluence`,
   `write:confluence-file`, `read:object:jira`, `write:object:jira`, `delete:object:jira`,
@@ -315,7 +322,7 @@ Scheduled jobs ────────────► scheduled.js ─┘      
 cd vaultgate && npm test
 ```
 
-160 automated tests run the real handlers (validator, events, resolvers, actions) against in-memory
+162 automated tests run the real handlers (validator, events, resolvers, actions) against in-memory
 fakes of Jira, Confluence and Forge storage. They cover every rule, the hard locks, the bypass detector,
 signed code evidence (forged, copied, replayed, unmapped), the chain (tampering, deletion, rebuilt chain
 vs. Confluence anchor, race-safe numbering), Auditor Autopilot statuses, the Review room, Change Autopilot
@@ -339,6 +346,7 @@ bank can check its own install at any time.
 ```
 README.md                    this file
 MANUAL_TEST_CHECKLIST.md     manual test plan for a real Jira site
+marketplace/                 listing text, privacy policy, terms, support, release checklist
 vaultgate/
   manifest.yml               Forge app definition
   src/
@@ -350,9 +358,15 @@ vaultgate/
     actions.js               Rovo agent and MCP tools
     scheduled.js             daily, hourly and weekly jobs
     frontend/                panel.jsx, admin.jsx, ui.jsx, settingsRows.js
-    lib/                     rules, evidence, receipts, audit, autopilot, code, review, controls…
+    lib/
+      rules/                 the decision: evidence, two-person rule, policy, settings, hard locks, controls
+      change/                code evidence, Review room, Change Autopilot / CAB, emergencies, approvers
+      record/                receipt chain, Confluence anchor, audit answers, self-test, governance
+      reports/               admin Home, insights, risk board, replay, incident trace-back
+      atlassian/             Jira, Confluence and Teamwork Graph API helpers
   skills/                    Rovo skills (SKILL.md)
   resource/agent/prompt.txt  Rovo agent instructions
   tools/                     send-attestation.mjs (CI), verify-audit-pack.mjs (auditors)
+  integrations/              guide for connecting AI coding assistants over MCP
   test/                      automated tests
 ```

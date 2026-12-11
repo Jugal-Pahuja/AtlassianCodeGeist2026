@@ -31,9 +31,9 @@ let policy;
 before(async () => {
   ({ validate } = await import('../src/validator.js'));
   ({ onIssueUpdated } = await import('../src/events.js'));
-  receiptsLib = await import('../src/lib/receipts.js');
-  auditor = await import('../src/lib/auditor.js');
-  policy = await import('../src/lib/policy.js');
+  receiptsLib = await import('../src/lib/record/receipts.js');
+  auditor = await import('../src/lib/record/auditor.js');
+  policy = await import('../src/lib/rules/policy.js');
 });
 
 const user = (accountId) => ({ accountId, accountType: 'atlassian' });

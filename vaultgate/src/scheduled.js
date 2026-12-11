@@ -8,18 +8,18 @@
  * Scheduled triggers run without a user, so everything here uses asApp().
  * It exits early when there are no active approvals, to keep cost near zero.
  */
-import { getConfig } from './lib/config.js';
-import { getActive, getReceipt, deactivate } from './lib/receipts.js';
-import { getState, transitionState, addDrift } from './lib/state.js';
-import { getIssue, addAppComment, adf } from './lib/jira.js';
-import { getPage } from './lib/confluence.js';
-import { daysSince } from './lib/util.js';
+import { getConfig } from './lib/rules/config.js';
+import { getActive, getReceipt, deactivate } from './lib/record/receipts.js';
+import { getState, transitionState, addDrift } from './lib/rules/state.js';
+import { getIssue, addAppComment, adf } from './lib/atlassian/jira.js';
+import { getPage } from './lib/atlassian/confluence.js';
+import { daysSince } from './lib/rules/util.js';
 import { kvs } from '@forge/kvs';
-import { getBreakGlassLog } from './lib/breakglass.js';
-import { activeFreeze } from './lib/policy.js';
-import { getReplay, replayStep } from './lib/replay.js';
-import { publishWeekly } from './lib/board.js';
-import { publishAnchor } from './lib/anchor.js';
+import { getBreakGlassLog } from './lib/change/breakglass.js';
+import { activeFreeze } from './lib/rules/policy.js';
+import { getReplay, replayStep } from './lib/reports/replay.js';
+import { publishWeekly } from './lib/reports/board.js';
+import { publishAnchor } from './lib/record/anchor.js';
 
 export async function sweep() {
   const config = await getConfig();

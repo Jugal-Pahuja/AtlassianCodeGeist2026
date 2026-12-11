@@ -14,33 +14,33 @@ import ResolverModule from '@forge/resolver';
 // @forge/resolver is a CommonJS package; depending on how the bundler wraps it,
 // the class arrives either directly or on `.default`. Accept both.
 const Resolver = ResolverModule.default || ResolverModule;
-import { getConfig } from './lib/config.js';
-import { involvedPeople } from './lib/sod.js';
+import { getConfig } from './lib/rules/config.js';
+import { involvedPeople } from './lib/rules/sod.js';
 import {
   getReceiptsForIssue, verifyReceiptList, getReceipt, loadAllReceipts, verifyChain,
   computeReceiptHash, GENESIS, demoTamper, demoRestore, isReleaseReceipt, appendReceipt,
-} from './lib/receipts.js';
-import { HARD_LOCKS } from './lib/locks.js';
-import { leadTimeStats, templateLabel } from './lib/autopilot.js';
-import { startCabScan, cabScanStep, getCabScan, publishCabAgenda } from './lib/cab.js';
-import { parseRequests, answerRequests, buildRequestPack, requestPageBody } from './lib/auditor.js';
-import { getIntakeSecret, setIntakeSecret, logSecretRotation, getSecretLog, PROVIDERS, ATTESTATION_PROPERTY } from './lib/code.js';
+} from './lib/record/receipts.js';
+import { HARD_LOCKS } from './lib/rules/locks.js';
+import { leadTimeStats, templateLabel } from './lib/change/autopilot.js';
+import { startCabScan, cabScanStep, getCabScan, publishCabAgenda } from './lib/change/cab.js';
+import { parseRequests, answerRequests, buildRequestPack, requestPageBody } from './lib/record/auditor.js';
+import { getIntakeSecret, setIntakeSecret, logSecretRotation, getSecretLog, PROVIDERS, ATTESTATION_PROPERTY } from './lib/change/code.js';
 import { randomBytes } from 'node:crypto';
-import { buildHome, getCheckRuns } from './lib/setup.js';
-import { runSelfTest } from './lib/selftest.js';
-import { publishAnchor, checkAnchor } from './lib/anchor.js';
-import { CONTROLS, FRAMEWORK_NOTE } from './lib/controls.js';
+import { buildHome, getCheckRuns } from './lib/reports/setup.js';
+import { runSelfTest } from './lib/record/selftest.js';
+import { publishAnchor, checkAnchor } from './lib/record/anchor.js';
+import { CONTROLS, FRAMEWORK_NOTE } from './lib/rules/controls.js';
 import { asApp as appApi, route as forgeRoute } from '@forge/api';
 import {
   reviewFingerprint, textDiff, summarizeReview, getReviewRecord, recordReviewActivity, saveReviewNote, REVIEW_SECTIONS,
-} from './lib/review.js';
-import { getState } from './lib/state.js';
-import { findBuddyRings, findRubberStamps, ringForPair, getBuddyRingsCached } from './lib/insights.js';
-import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue, getAssignableUsers } from './lib/jira.js';
+} from './lib/change/review.js';
+import { getState } from './lib/rules/state.js';
+import { findBuddyRings, findRubberStamps, ringForPair, getBuddyRingsCached } from './lib/reports/insights.js';
+import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue, getAssignableUsers } from './lib/atlassian/jira.js';
 import { kvs } from '@forge/kvs';
-import { assess, decide, signPromise, needsPromise, PROMISE_ITEMS } from './lib/gate.js';
-import { findApprovers, handoverNote } from './lib/approvers.js';
-import { invokeBreakGlass, getBreakGlassLog } from './lib/breakglass.js';
+import { assess, decide, signPromise, needsPromise, PROMISE_ITEMS } from './lib/rules/gate.js';
+import { findApprovers, handoverNote } from './lib/change/approvers.js';
+import { invokeBreakGlass, getBreakGlassLog } from './lib/change/breakglass.js';
 import { reviewersFor } from './reviewValidator.js';
 
 /** F7: who may close a break-glass review ticket (anyone but the override's people). */
@@ -52,19 +52,19 @@ async function reviewView(entry, reviewKey, viewerId) {
     .map((u) => ({ accountId: u.accountId }));
   return { viewerBlocked: blocked.has(viewerId), reviewers };
 }
-import { breakGlassAllowed } from './lib/policy.js';
+import { breakGlassAllowed } from './lib/rules/policy.js';
 import {
   buildScorecard, buildAuditPack, publishAuditRoom, pickSample, buildSamplePack, allRuleTags, upsertPage, attachJson,
-} from './lib/audit.js';
-import { proposeChange, approveChange, rejectChange, getProposal } from './lib/governance.js';
-import { applyPack, removePack, listPacks } from './lib/packs.js';
-import { startReplay, replayStep, getReplay } from './lib/replay.js';
-import { scanProjectAccess, removeRole } from './lib/access.js';
-import { traceIncident, isIncident } from './lib/trace.js';
-import { buildBoard, loadBoardInputs, loadStates } from './lib/board.js';
-import { getDrafts, approveDraft, rejectDraft, getAlerts, markAlert } from './lib/radar.js';
-import { adfToText } from './lib/util.js';
-import { getPageText } from './lib/confluence.js';
+} from './lib/record/audit.js';
+import { proposeChange, approveChange, rejectChange, getProposal } from './lib/record/governance.js';
+import { applyPack, removePack, listPacks } from './lib/record/packs.js';
+import { startReplay, replayStep, getReplay } from './lib/reports/replay.js';
+import { scanProjectAccess, removeRole } from './lib/atlassian/access.js';
+import { traceIncident, isIncident } from './lib/reports/trace.js';
+import { buildBoard, loadBoardInputs, loadStates } from './lib/reports/board.js';
+import { getDrafts, approveDraft, rejectDraft, getAlerts, markAlert } from './lib/reports/radar.js';
+import { adfToText } from './lib/rules/util.js';
+import { getPageText } from './lib/atlassian/confluence.js';
 
 const resolver = new Resolver();
 

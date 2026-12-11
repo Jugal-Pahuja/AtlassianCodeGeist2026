@@ -29,10 +29,10 @@ let receiptsLib;
 let setup;
 
 before(async () => {
-  selftest = await import('../src/lib/selftest.js');
+  selftest = await import('../src/lib/record/selftest.js');
   ({ handler: defs } = await import('../src/resolvers.js'));
-  receiptsLib = await import('../src/lib/receipts.js');
-  setup = await import('../src/lib/setup.js');
+  receiptsLib = await import('../src/lib/record/receipts.js');
+  setup = await import('../src/lib/reports/setup.js');
 });
 
 beforeEach(() => {
@@ -99,7 +99,7 @@ test('Receipts: a head that lags behind a valid chain is repaired, but a removed
 /* ------------------------------ chain anchor ------------------------------ */
 
 test('Anchor: the chain head is written to Confluence and checked; a rebuilt chain is caught', async () => {
-  const anchorLib = await import('../src/lib/anchor.js');
+  const anchorLib = await import('../src/lib/record/anchor.js');
   const mk = (k) => receiptsLib.appendReceipt({ kind: 'NORMAL', issueKey: k, approverId: 'x', approvedAt: '2026-01-01T00:00:00Z', evidence: { pages: [], issues: [], involved: [] } });
   await mk('A-1');
   await mk('B-1');

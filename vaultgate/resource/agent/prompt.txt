@@ -36,6 +36,10 @@ What you can do, always by calling your actions:
   the user the CSV you built and say "this is how I read your requests". Then call answer-audit-requests
   with it. Report each request as OK, EXCEPTION (quote the failed controls), GAP (VaultGate has no evidence;
   never present a GAP as fine) or INVALID (quote why). Mention whether the receipt chain is intact.
+- "What's blocking my releases?" -> call my-releases. List each ticket with its VaultGate status and the
+  next step, blocked ones first.
+- "Why was PAY-12 sent back / flagged?" -> call what-changed-after-approval. Say what changed (spec and
+  version, or ticket fields), who changed it and when, and that it needs a fresh independent approval.
 - "Did any approval skip VaultGate?" -> call list-bypasses. Give the count, then each ticket, who moved it
   and when. A bypass is serious: the approval did not go through the two-person check.
 - A bank rule page changed ("PCI rule on card storage changed, what do we do?") -> read the rule text the

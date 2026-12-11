@@ -1,1 +1,14 @@
 .DS_Store
+
+# Local AI-tool config (not part of the app)
+.claude/
+.gemini/
+.github/skills/
+.mcp.json
+.vscode/
+
+# Private planning notes and reference documents
+CodeGeist.pdf
+VaultGate.pdf
+VaultGate_Final_Features.txt
+NOT_NOW.txt

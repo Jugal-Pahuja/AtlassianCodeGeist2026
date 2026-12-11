@@ -37,11 +37,11 @@ before(async () => {
   ({ validate } = await import('../src/validator.js'));
   ({ onIssueUpdated } = await import('../src/events.js'));
   ({ handler: defs } = await import('../src/resolvers.js'));
-  ap = await import('../src/lib/autopilot.js');
-  auditor = await import('../src/lib/auditor.js');
-  config = await import('../src/lib/config.js');
-  receiptsLib = await import('../src/lib/receipts.js');
-  ({ decide } = await import('../src/lib/gate.js'));
+  ap = await import('../src/lib/change/autopilot.js');
+  auditor = await import('../src/lib/record/auditor.js');
+  config = await import('../src/lib/rules/config.js');
+  receiptsLib = await import('../src/lib/record/receipts.js');
+  ({ decide } = await import('../src/lib/rules/gate.js'));
 });
 
 /* ------------------------------ test site ------------------------------ */

@@ -34,7 +34,7 @@ import ForgeReconciler, {
   ProgressBar, ButtonGroup, Checkbox, Tag, TagGroup,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { controlFor, FRAMEWORK_NOTE } from '../lib/controls.js';
+import { controlFor, FRAMEWORK_NOTE } from '../lib/rules/controls.js';
 
 /* =============================== styles =============================== */
 /*

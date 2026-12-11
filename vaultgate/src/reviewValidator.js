@@ -6,8 +6,8 @@
  * who approved the emergency release, may not close its review. Every other
  * ticket passes untouched.
  */
-import { getBreakGlassLog } from './lib/breakglass.js';
-import { getReceiptsForIssue } from './lib/receipts.js';
+import { getBreakGlassLog } from './lib/change/breakglass.js';
+import { getReceiptsForIssue } from './lib/record/receipts.js';
 
 export async function reviewersFor(entry) {
   const blocked = new Set([entry.accountId].filter(Boolean));

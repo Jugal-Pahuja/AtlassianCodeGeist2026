@@ -15,14 +15,14 @@
  *     what it WOULD have blocked, so a bank can trial it with zero risk.
  *   - allowed: a snapshot is saved; events.js turns it into a receipt.
  */
-import { getConfig } from './lib/config.js';
-import { assess, decide, recordSignoff, enqueueFrozen, logBlock } from './lib/gate.js';
-import { savePending, markGuardedStatus } from './lib/receipts.js';
-import { getUser } from './lib/jira.js';
-import { currentCommit } from './lib/shipcheck.js';
-import { getReviewRecord, summarizeReview, reviewFingerprint } from './lib/review.js';
-import { getBreakGlassLog } from './lib/breakglass.js';
-import { noteCheckRun } from './lib/setup.js';
+import { getConfig } from './lib/rules/config.js';
+import { assess, decide, recordSignoff, enqueueFrozen, logBlock } from './lib/rules/gate.js';
+import { savePending, markGuardedStatus } from './lib/record/receipts.js';
+import { getUser } from './lib/atlassian/jira.js';
+import { currentCommit } from './lib/change/shipcheck.js';
+import { getReviewRecord, summarizeReview, reviewFingerprint } from './lib/change/review.js';
+import { getBreakGlassLog } from './lib/change/breakglass.js';
+import { noteCheckRun } from './lib/reports/setup.js';
 
 export async function validate(args) {
   const issueKey = args.issue?.key;
