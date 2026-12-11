@@ -143,6 +143,16 @@ export const DEFAULT_CONFIG = {
   // Map code-hosting identities to Atlassian accounts:
   // [{ accountId, name, ids: ['github:priya-dev', 'email:priya@bank.com'] }]
   codeIdentities: [],
+
+  /* ----------------------------- Review Room ----------------------------- */
+
+  // Off by default: approvers review as they see fit and VaultGate only
+  // records what was reviewed. When on, the Review Room must have been
+  // opened for the CURRENT version of the work before approving.
+  requireReviewRoom: false,
+  // A review shorter than this (seconds) is noted as an observation for
+  // auditors. Never a block. 0 = no observation for that risk level.
+  reviewQuickSeconds: { LOW: 0, MEDIUM: 20, HIGH: 60, CRITICAL: 120 },
 };
 
 /** Read settings, filling any missing values from the defaults. */
@@ -251,6 +261,13 @@ export function normalizeConfig(input, current) {
       ? String(input.codeEvidenceMinRisk).toUpperCase()
       : current.codeEvidenceMinRisk,
     codeIdentities: identities && identities.every(Boolean) ? identities : current.codeIdentities,
+  });
+  // Review Room.
+  Object.assign(next, {
+    requireReviewRoom: bool('requireReviewRoom'),
+    reviewQuickSeconds: isObj(input.reviewQuickSeconds)
+      ? Object.fromEntries(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((l) => [l, clampInt(input.reviewQuickSeconds[l], 0, 3600, current.reviewQuickSeconds?.[l] ?? 0)]))
+      : current.reviewQuickSeconds,
   });
   return enforceHardLocks(next);
 }

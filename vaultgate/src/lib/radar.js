@@ -10,19 +10,26 @@
  * presses Approve on the admin page. That keeps a human in charge.
  */
 import { kvs } from '@forge/kvs';
-import { searchIssues, jqlString, pickIssueType, createIssue, linkIssues, adf } from './jira.js';
+import { searchIssuesAsUser, jqlString, pickIssueType, createIssue, linkIssues, adf, assertUserCanBrowseProject } from './jira.js';
 import { getState } from './state.js';
 
 const DRAFTS = 'task-drafts';
 const KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
 
-/** Open releases whose text mentions any of the keywords. */
+/** Most open drafts one person may have waiting at a time (stops flooding). */
+export const MAX_OPEN_DRAFTS_PER_PERSON = 10;
+
+/**
+ * Open releases whose text mentions any of the keywords.
+ * Searched AS THE USER asking, so nobody learns about tickets in projects
+ * they can't see.
+ */
 export async function findAffectedReleases(keywordText, projectKey = '') {
   const words = String(keywordText || '').split(/[,\n]/).map((w) => w.trim()).filter((w) => w.length >= 3).slice(0, 8);
   if (!words.length) throw new Error('Give one or more keywords, e.g. "card storage, encryption".');
   const scope = projectKey ? `project = ${jqlString(projectKey)} AND ` : '';
   const jql = `${scope}statusCategory != Done AND (${words.map((w) => `text ~ ${jqlString(w)}`).join(' OR ')}) ORDER BY updated DESC`;
-  const issues = await searchIssues(jql, ['summary', 'status'], 25);
+  const issues = await searchIssuesAsUser(jql, ['summary', 'status'], 25);
   return Promise.all(issues.map(async (i) => ({
     issueKey: i.key,
     summary: i.fields?.summary,
@@ -38,6 +45,14 @@ export async function draftTasks({ title, todos, projectKey, issueKeys, sourcePa
   const project = String(projectKey || '').trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9_]+$/.test(project)) throw new Error('Give the Jira project key where the tasks should go, e.g. PAY.');
   const affected = String(issueKeys || '').split(/[,\s]+/).map((k) => k.trim().toUpperCase()).filter((k) => KEY_RE.test(k)).slice(0, 25);
+  // The person asking must be able to see the project the tasks would go to,
+  // and may only have a limited number of drafts waiting, so drafts can't be
+  // used to push other people's genuine drafts out of the list.
+  await assertUserCanBrowseProject(project);
+  const drafts = (await kvs.get(DRAFTS)) || [];
+  if (by && drafts.filter((d) => d.draftedBy === by && d.status === 'DRAFT').length >= MAX_OPEN_DRAFTS_PER_PERSON) {
+    throw new Error(`You already have ${MAX_OPEN_DRAFTS_PER_PERSON} drafts waiting for an admin. Ask an admin to approve or reject them first.`);
+  }
   const draft = {
     id: `d-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     status: 'DRAFT',
@@ -49,9 +64,11 @@ export async function draftTasks({ title, todos, projectKey, issueKeys, sourcePa
     draftedBy: by || null,
     at: new Date().toISOString(),
   };
-  const drafts = (await kvs.get(DRAFTS)) || [];
   drafts.push(draft);
-  await kvs.set(DRAFTS, drafts.slice(-100));
+  // Never drop a draft that is still waiting; only trim old decided ones.
+  const waiting = drafts.filter((d) => d.status === 'DRAFT');
+  const decided = drafts.filter((d) => d.status !== 'DRAFT').slice(-50);
+  await kvs.set(DRAFTS, [...decided, ...waiting].sort((x, y) => (x.at < y.at ? -1 : 1)));
   return draft;
 }
 

@@ -20,6 +20,7 @@ import { assess, decide, recordSignoff, enqueueFrozen, logBlock } from './lib/ga
 import { savePending, markGuardedStatus } from './lib/receipts.js';
 import { getUser } from './lib/jira.js';
 import { currentCommit } from './lib/shipcheck.js';
+import { getReviewRecord, summarizeReview, reviewFingerprint } from './lib/review.js';
 
 export async function validate(args) {
   const issueKey = args.issue?.key;
@@ -40,7 +41,22 @@ export async function validate(args) {
     const [a, approver] = await Promise.all([assess(issueKey, config, now), getUser(approverId)]);
     // F26: apps, bots and AI agents have an accountType other than "atlassian".
     const approverIsAgent = Boolean(approver?.accountType && approver.accountType !== 'atlassian');
-    const d = decide(a, approverId, config, now, { approverIsAgent });
+    let d = decide(a, approverId, config, now, { approverIsAgent });
+
+    // Review Room. Each signer's review record goes into the receipt. Only
+    // when the bank has switched on "requireReviewRoom" does a missing or
+    // outdated review stop the approval (it is off by default).
+    const fingerprint = reviewFingerprint(a.evidence);
+    const reviewOf = async (id) => summarizeReview(await getReviewRecord(issueKey, id), fingerprint);
+    const myReview = await reviewOf(approverId);
+    if (config.requireReviewRoom && (d.allowed || d.recordSignoff) && !(myReview.opened && myReview.current)) {
+      d = {
+        allowed: false, kind: 'NORMAL', reason: 'REVIEW', sod: d.sod,
+        message: myReview.opened
+          ? 'VaultGate: the work changed since you reviewed it. Please open the Review Room in the VaultGate panel to see the current version, then approve again.'
+          : 'VaultGate: please open the Review Room in the VaultGate panel to see exactly what you are approving, then approve again.',
+      };
+    }
 
     let watchOnlyBlock = null;
     if (!d.allowed) {
@@ -78,6 +94,8 @@ export async function validate(args) {
       lane: a.lane ? { lane: a.lane.lane, templateId: a.lane.template?.id || null, reasons: a.lane.reasons, autopilot: Boolean(config.changeAutopilot) } : null,
       // Lead-time metric: when the ticket was created.
       createdAt: a.evidence.root.created || null,
+      // Review Room: what each signer reviewed, for the receipt.
+      reviews: Object.fromEntries(await Promise.all((d.quorum ? d.quorum.people : [approverId]).map(async (id) => [id, id === approverId ? myReview : await reviewOf(id)]))),
     });
     return { result: true };
   } catch (error) {

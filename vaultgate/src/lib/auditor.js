@@ -187,17 +187,22 @@ export function answerRequests(requests, allReceipts, { breakGlassLog = [], stat
         approvers: r.signoffs || [r.approverId],
         fingerprint: r.hash,
         failed: controls.filter((c) => !c.ok).map((c) => c.text),
+        // Review Room observations: shown to the auditor, but they do not
+        // turn the answer into an exception on their own.
+        observations: (r.reviewObservations || []).map((o) => o.text),
         controls,
       };
     });
     const exceptions = rows.filter((x) => x.failed.length);
+    const observed = rows.filter((x) => x.observations.length).length;
+    const obsNote = observed ? ` ${observed} release(s) have review observations.` : '';
     return {
       ...req,
       status: exceptions.length ? 'EXCEPTION' : 'OK',
       receipts: rows,
-      note: exceptions.length
+      note: (exceptions.length
         ? `${exceptions.length} of ${rows.length} release(s) failed a control.`
-        : `${rows.length} release(s) found; every control passed.`,
+        : `${rows.length} release(s) found; every control passed.`) + obsNote,
     };
   });
   const totals = { OK: 0, EXCEPTION: 0, GAP: 0, INVALID: 0 };

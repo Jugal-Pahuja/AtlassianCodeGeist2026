@@ -70,6 +70,7 @@ const toForm = (config) => ({
   bhStart: config.businessHours?.start,
   bhEnd: config.businessHours?.end,
   ...Object.fromEntries(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((l) => [`q${l}`, config.quorum?.[l]])),
+  ...Object.fromEntries(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((l) => [`rq${l}`, config.reviewQuickSeconds?.[l]])),
 });
 
 const HEAT = { GREEN: 'success', YELLOW: 'inprogress', ORANGE: 'moved', RED: 'removed' };
@@ -119,6 +120,9 @@ const Admin = () => {
   const [samplePublished, setSamplePublished] = useState(null);
   const [board, setBoard] = useState(null);
   const [savedMsg, setSavedMsg] = useState('');
+  // Bumped on every settings load, so uncontrolled inputs (people pickers)
+  // are rebuilt with the fresh values instead of showing stale ones.
+  const [loadSeq, setLoadSeq] = useState(0);
   // Change Autopilot
   const [cabProject, setCabProject] = useState('');
   const [cabScan, setCabScan] = useState(null);
@@ -142,6 +146,7 @@ const Admin = () => {
       .then((d) => {
         setData(d);
         setForm(toForm(d.config));
+        setLoadSeq((n) => n + 1);
         setReplay(d.replay);
         setCabScan(d.autopilot?.cabScan || null);
         invoke('codeIntakeInfo').then(setCodeInfo).catch((e) => setCodeInfo({ error: e.message || String(e) }));
@@ -172,6 +177,7 @@ const Admin = () => {
         rulePageIds: String(form.rulePageIds || '').split(/[,\s]+/).map((s) => s.trim()).filter(Boolean),
         businessHours: { start: form.bhStart, end: form.bhEnd },
         quorum: { LOW: form.qLOW, MEDIUM: form.qMEDIUM, HIGH: form.qHIGH, CRITICAL: form.qCRITICAL },
+        reviewQuickSeconds: { LOW: form.rqLOW, MEDIUM: form.rqMEDIUM, HIGH: form.rqHIGH, CRITICAL: form.rqCRITICAL },
       });
       setSavedMsg(res?.nothingChanged ? 'Nothing changed' : res?.applied ? 'Saved' : 'Proposed — a second Jira admin must approve');
       setSaved(true);
@@ -293,7 +299,7 @@ const Admin = () => {
   const field = (key, label, type) => (
     <Stack space="space.050">
       <Label labelFor={key}>{label}</Label>
-      <Textfield id={key} type={type} value={form[key] ?? ''} onChange={num(key)} />
+      <Textfield id={key} type={type} value={String(form[key] ?? '')} onChange={num(key)} />
     </Stack>
   );
 
@@ -386,6 +392,23 @@ const Admin = () => {
 
         <TabPanel>
           <Stack space="space.200">
+            <Heading as="h3" size="small">How approvals were reviewed</Heading>
+            <Text>Observations from the Review room: facts for a human to judge, never penalties.</Text>
+            {(data.reviewObservations || []).length ? (
+              <DynamicTable
+                head={{ cells: [{ key: 'r', content: 'Release' }, { key: 'w', content: 'Approver' }, { key: 'o', content: 'Observation' }, { key: 'a', content: 'When' }] }}
+                rows={data.reviewObservations.map((o, i) => ({
+                  key: `${o.seq}-${i}`,
+                  cells: [
+                    { key: 'r', content: <Text>{`#${o.seq} ${o.issueKey}${o.risk ? ` · ${o.risk}` : ''}`}</Text> },
+                    { key: 'w', content: <User accountId={o.accountId} /> },
+                    { key: 'o', content: <Text size="small">{o.text}</Text> },
+                    { key: 'a', content: <Text size="small">{when(o.at)}</Text> },
+                  ],
+                }))}
+              />
+            ) : <Text>No observations. Every approval so far was reviewed in the Review room.</Text>}
+
             <Heading as="h3" size="small">Buddy approvals</Heading>
             {(data.rings || []).length === 0
               ? <Text>No pairs of people are approving each other's work repeatedly.</Text>
@@ -615,7 +638,8 @@ const Admin = () => {
                 <DynamicTable
                   head={{ cells: [{ key: 'id', content: 'Request' }, { key: 'st', content: 'Status' }, { key: 'ask', content: 'Asked for' }, { key: 'ev', content: 'Evidence' }, { key: 'f', content: 'Finding' }] }}
                   rows={auditAnswer.answers.map((a) => ({
-                    key: a.id || `line-${a.line}`,
+                    // Line numbers are unique even when ids repeat (duplicates are INVALID rows).
+                    key: `line-${a.line}`,
                     cells: [
                       { key: 'id', content: <Text>{a.id || `Line ${a.line}`}</Text> },
                       { key: 'st', content: <Lozenge appearance={ANSWER_LOOK[a.status]} isBold>{a.status}</Lozenge> },
@@ -931,6 +955,16 @@ const Admin = () => {
               <HelperMessage>Templates can never cover HIGH or CRITICAL risk. If any template is invalid, the whole list is rejected. Add CAB members under People below.</HelperMessage>
             </Stack>
 
+            <Heading as="h3" size="small">Review room</Heading>
+            <Toggle id="requireReviewRoom" label="Approvers must open the Review room for the current version before approving (off by default: approvers review as they see fit, and VaultGate only records it)" isChecked={form.requireReviewRoom} onChange={flip('requireReviewRoom')} />
+            <Inline space="space.150" shouldWrap>
+              {field('rqLOW', 'Note reviews quicker than (s): LOW', 'number')}
+              {field('rqMEDIUM', 'MEDIUM', 'number')}
+              {field('rqHIGH', 'HIGH', 'number')}
+              {field('rqCRITICAL', 'CRITICAL', 'number')}
+            </Inline>
+            <HelperMessage>Quick reviews only become an observation for auditors. They never block an approval. 0 = no observation.</HelperMessage>
+
             <Heading as="h3" size="small">Code evidence</Heading>
             {field('codeEvidenceMinRisk', 'Releases at or above this risk need verified code evidence before approval (LOW, MEDIUM, HIGH, CRITICAL or NEVER). Protected code paths always need it.')}
             <Stack space="space.050">
@@ -954,27 +988,27 @@ const Admin = () => {
             <Heading as="h3" size="small">Two-person rule (Part A)</Heading>
             <Stack space="space.050">
               <Label labelFor="depth">How many steps back to check (1–3)</Label>
-              <Textfield id="depth" type="number" value={form.depth} onChange={num('depth')} />
+              <Textfield id="depth" type="number" value={String(form.depth ?? '')} onChange={num('depth')} />
             </Stack>
             <Stack space="space.050">
               <Label labelFor="expiryDays">Approval expires after (days)</Label>
-              <Textfield id="expiryDays" type="number" value={form.expiryDays} onChange={num('expiryDays')} />
+              <Textfield id="expiryDays" type="number" value={String(form.expiryDays ?? '')} onChange={num('expiryDays')} />
             </Stack>
             <Stack space="space.050">
               <Label labelFor="rubberStampSeconds">Flag approvals faster than (seconds)</Label>
-              <Textfield id="rubberStampSeconds" type="number" value={form.rubberStampSeconds} onChange={num('rubberStampSeconds')} />
+              <Textfield id="rubberStampSeconds" type="number" value={String(form.rubberStampSeconds ?? '')} onChange={num('rubberStampSeconds')} />
             </Stack>
             <Stack space="space.050">
               <Label labelFor="buddyMinApprovals">Buddy ring: approvals each way</Label>
-              <Textfield id="buddyMinApprovals" type="number" value={form.buddyMinApprovals} onChange={num('buddyMinApprovals')} />
+              <Textfield id="buddyMinApprovals" type="number" value={String(form.buddyMinApprovals ?? '')} onChange={num('buddyMinApprovals')} />
             </Stack>
             <Stack space="space.050">
               <Label labelFor="buddyWindowDays">Buddy ring: look back (days)</Label>
-              <Textfield id="buddyWindowDays" type="number" value={form.buddyWindowDays} onChange={num('buddyWindowDays')} />
+              <Textfield id="buddyWindowDays" type="number" value={String(form.buddyWindowDays ?? '')} onChange={num('buddyWindowDays')} />
             </Stack>
             <Stack space="space.050">
               <Label labelFor="ignoredFields">Ticket fields that don't count as "editing the work" (comma separated)</Label>
-              <Textfield id="ignoredFields" value={form.ignoredFields} onChange={num('ignoredFields')} />
+              <Textfield id="ignoredFields" value={String(form.ignoredFields ?? '')} onChange={num('ignoredFields')} />
             </Stack>
             <Toggle id="reopenOnDrift" label="Send changed releases back for re-approval (moves the ticket out of its approved status when the ticket or linked spec changes after approval)" isChecked={form.reopenOnDrift} onChange={flip('reopenOnDrift')} />
             <Toggle id="demoMode" label="Demo mode (shows tamper buttons on the receipt chain)" isChecked={form.demoMode} onChange={() => setForm({ ...form, demoMode: !form.demoMode })} />
@@ -1002,7 +1036,7 @@ const Admin = () => {
             <Heading as="h3" size="small">People</Heading>
             {PEOPLE_FIELDS.map(([key, label]) => (
               <UserPicker
-                key={key}
+                key={`${key}-${loadSeq}`}
                 name={key}
                 label={label}
                 isMulti

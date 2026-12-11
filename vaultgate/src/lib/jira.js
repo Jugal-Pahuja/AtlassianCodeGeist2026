@@ -161,6 +161,27 @@ export async function getIssueProperty(issueKeyOrId, propertyKey) {
   return (await res.json()).value ?? null;
 }
 
+/**
+ * Issues matching JQL, searched AS THE USER: Jira only returns issues that
+ * person is allowed to see. Use this whenever a person (or an AI tool acting
+ * for them) asks the question.
+ */
+export async function searchIssuesAsUser(jql, fields = ['summary'], maxResults = 50) {
+  const res = await asUser().requestJira(route`/rest/api/3/search/jql`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ jql, fields, maxResults }),
+  });
+  await ensureOk(res, 'Searching issues');
+  return (await res.json()).issues || [];
+}
+
+/** Throws unless the current user can see (browse) the project. */
+export async function assertUserCanBrowseProject(projectKey) {
+  const res = await asUser().requestJira(route`/rest/api/3/project/${projectKey}`, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`You do not have access to Jira project ${projectKey}.`);
+}
+
 /** Issues matching JQL (enhanced search). Returns [{ key, id, fields }]. */
 export async function searchIssues(jql, fields = ['summary'], maxResults = 50) {
   const res = await asApp().requestJira(route`/rest/api/3/search/jql`, {

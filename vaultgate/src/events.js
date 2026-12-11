@@ -18,6 +18,7 @@ import { ruleTagsFor } from './lib/packs.js';
 import { clearSignoffs, assess, logBlock } from './lib/gate.js';
 import { markBreakGlassUsed } from './lib/breakglass.js';
 import { findApprovers, handoverNote } from './lib/approvers.js';
+import { reviewObservations } from './lib/review.js';
 
 /** Build the permanent receipt from the validator's snapshot. */
 function buildReceipt(pending, event, config = {}) {
@@ -69,6 +70,10 @@ function buildReceipt(pending, event, config = {}) {
     // Which Jira changelog entry this receipt is for (stops a re-delivered
     // event from being mistaken for a bypass).
     changelogId: event.changelog?.id || null,
+    // Review Room: what each signer reviewed, and plain observations for
+    // auditors (never penalties).
+    reviews: pending.reviews || {},
+    reviewObservations: reviewObservations(pending.reviews || {}, pending.risk?.level, config),
   };
   // F24: which rules/laws this receipt is evidence for.
   receipt.ruleTags = ruleTagsFor(receipt, config.activePacks);
@@ -83,6 +88,16 @@ async function handleApproval(event, config) {
   // Only the person the validator checked may complete this approval.
   if (event.atlassianId && pending.approverId !== event.atlassianId) {
     console.warn(`VaultGate: pending approval on ${event.issue.key} was for a different user; ignored.`);
+    return false;
+  }
+  // ...and only for the move VaultGate actually checked. If another validator
+  // refused the approval, the leftover snapshot must not turn a later,
+  // different status change (e.g. back to "In Progress") into an approval.
+  const statusItem = (event.changelog?.items || []).find((i) => i.fieldId === 'status' || i.field === 'status');
+  const movedTo = statusItem?.to ? String(statusItem.to) : null;
+  const checkedFor = pending.transition?.to?.id ? String(pending.transition.to.id) : null;
+  if (movedTo && checkedFor && movedTo !== checkedFor) {
+    console.warn(`VaultGate: ${event.issue.key} moved to status ${movedTo}, but the approval was checked for status ${checkedFor}; no receipt written.`);
     return false;
   }
   const receipt = await appendReceipt(buildReceipt(pending, event, config));
@@ -231,7 +246,7 @@ async function handleTicketEdit(event, config) {
   if (!seq) return;
   const ignored = new Set((config.ignoredFields || []).map((f) => f.toLowerCase()));
   // Comments and VaultGate's own writes are not "editing the approved work".
-  const changed = event.changelog.items
+  const changed = (event.changelog?.items || [])
     .map((i) => i.field)
     .filter((f) => f && !ignored.has(String(f).toLowerCase()));
   if (!changed.length) return;

@@ -3,7 +3,7 @@
 This list covers everything added on **6–7 Dec 2026** (commit after `a8772fa "UI enhancement"`).
 Tick each box as you go. If something fails, note **what you did, what you expected, what you saw**, and take a screenshot.
 
-Automated tests already pass (`cd vaultgate && npm test` → **114 passing**). This checklist is about checking it on the **real Jira site**.
+Automated tests already pass (`cd vaultgate && npm test` → **122 passing**). This checklist is about checking it on the **real Jira site**.
 
 - **Site:** https://one-atlas-zsuy.atlassian.net
 - **Environment:** development (deployed version **4.5.0**)
@@ -190,6 +190,30 @@ JIRA_USER=<your email> JIRA_TOKEN=<api token> node tools/send-attestation.mjs ..
 
 ### 5.5 Auditor control
 - [ ] After approving a release whose PR was self-reviewed (only possible in watch-only mode or before the rule applied), Auditor Autopilot marks it **EXCEPTION: Code review not independent**. (Optional: hard to set up on a real site.)
+
+---
+
+## 5b. Review room (see exactly what you are approving)
+
+Added after the first checklist. Approvers review as they see fit; VaultGate only records what was reviewed. Nothing is blocked unless the bank switches on strict mode.
+
+- [ ] Panel → a **Review room** tab (between Overview and Approvers).
+- [ ] As an independent person (Account B) on a ticket you can approve: the status card shows a blue **"Review what you're approving"** button → it opens the Review room.
+- [ ] Review room shows 6 sections, each with a **View** button: What happens when you approve · Spec changes · Ticket · Code · Risk and readiness · Who was involved. You can open them in **any order**; each opened one shows a green **Viewed** tag.
+- [ ] **Spec changes:** before the first approval it shows the full page text ("first approval, full text"). After an approval, edit the Confluence page and open it again → it shows a **diff v(approved) → v(new)** with + / − lines.
+- [ ] **Code** shows the pull requests, who wrote and reviewed them, and the changed files (needs a code attestation, see section 5).
+- [ ] Top of the Review room shows "Viewed N of 6 sections · time".
+- [ ] **Your note (optional)** → type something → **Save note** → "Saved with your review."
+- [ ] Approve the ticket → Evidence tab → Receipt card → **"How it was reviewed"**: your name, sections viewed, time, your note.
+- [ ] Approve another ticket **without** opening the Review room → it is **allowed** (default). The receipt shows "did not open the Review Room" plus an **Observation**.
+- [ ] Admin page → **Patterns** tab → **"How approvals were reviewed"** lists that observation.
+- [ ] Auditor Autopilot (section 4) on that release → status stays **OK**, and the finding mentions "review observations". Observations never turn an answer into an exception on their own.
+- [ ] **Strict mode:** Settings → **Review room** → turn on "Approvers must open the Review room…" → save (second admin if required).
+  - [ ] Approve without opening the Review room → refused politely: "please open the Review Room… then approve again".
+  - [ ] Open the Review room, then edit the ticket summary, then approve → refused: "the work changed since you reviewed it".
+  - [ ] Open the Review room again → approve → goes through.
+  - [ ] Turn strict mode off again when done.
+- [ ] Settings → **Note reviews quicker than (s)** per risk level: an approval faster than that becomes an observation ("Review took 8s for a HIGH risk change"), never a block.
 
 ---
 

@@ -14,7 +14,6 @@ import ResolverModule from '@forge/resolver';
 // @forge/resolver is a CommonJS package; depending on how the bundler wraps it,
 // the class arrives either directly or on `.default`. Accept both.
 const Resolver = ResolverModule.default || ResolverModule;
-import { diffLines } from 'diff';
 import { getConfig } from './lib/config.js';
 import { involvedPeople } from './lib/sod.js';
 import {
@@ -27,8 +26,11 @@ import { startCabScan, cabScanStep, getCabScan, publishCabAgenda } from './lib/c
 import { parseRequests, answerRequests, buildRequestPack, requestPageBody } from './lib/auditor.js';
 import { getIntakeSecret, setIntakeSecret, logSecretRotation, getSecretLog, PROVIDERS, ATTESTATION_PROPERTY } from './lib/code.js';
 import { randomBytes } from 'node:crypto';
+import {
+  reviewFingerprint, textDiff, summarizeReview, getReviewRecord, recordReviewActivity, saveReviewNote, REVIEW_SECTIONS,
+} from './lib/review.js';
 import { getState } from './lib/state.js';
-import { findBuddyRings, findRubberStamps, ringForPair } from './lib/insights.js';
+import { findBuddyRings, findRubberStamps, ringForPair, getBuddyRingsCached } from './lib/insights.js';
 import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue } from './lib/jira.js';
 import { kvs } from '@forge/kvs';
 import { assess, decide, signPromise, needsPromise, PROMISE_ITEMS } from './lib/gate.js';
@@ -136,8 +138,8 @@ resolver.define('getOverview', async ({ payload, context }) => {
   }
 
   // Buddy-ring check for (viewer as approver, owner of this work).
-  const all = await loadAllReceipts();
-  const rings = findBuddyRings(all, config);
+  // Cached: rebuilt only when a new receipt arrives (not on every view).
+  const rings = await getBuddyRingsCached(config);
   const ownerId = evidence.root.assigneeId || evidence.root.creatorId;
   const viewerRing = ringForPair(rings, viewerId, ownerId);
   const latestRing = latest ? ringForPair(rings, latest.approverId, latest.ownerId) : null;
@@ -160,6 +162,7 @@ resolver.define('getOverview', async ({ payload, context }) => {
       issues: evidence.issues,
       pages: evidence.pages,
       code: evidence.code,
+      codeFiles: evidence.codeFiles || [],
       statusEnteredAt: evidence.statusEnteredAt,
     },
     people,
@@ -191,6 +194,8 @@ resolver.define('getOverview', async ({ payload, context }) => {
       approvedCommit: latest.approvedCommit || null,
       promises: latest.promises || {},
       watchOnlyBlock: latest.watchOnlyBlock || null,
+      reviews: latest.reviews || {},
+      reviewObservations: latest.reviewObservations || [],
     } : null,
     receiptCount: receipts.length,
     // Part B
@@ -226,6 +231,9 @@ resolver.define('getOverview', async ({ payload, context }) => {
       : null,
     // Code evidence: is it required for this release?
     needsCode: Boolean(a.needsCode),
+    // Review Room: the viewer's own review of the CURRENT version.
+    review: summarizeReview(await getReviewRecord(issueKey, viewerId), reviewFingerprint(evidence)),
+    requireReviewRoom: Boolean(config.requireReviewRoom),
     // Change Autopilot.
     autopilot: {
       on: Boolean(config.changeAutopilot),
@@ -248,25 +256,7 @@ resolver.define('getDiff', async ({ payload }) => {
   if (!covered) throw new Error('That page is not part of this ticket\'s approval.');
 
   const [before, after] = await Promise.all([getPageText(pageId, fromVersion), getPageText(pageId, toVersion)]);
-  const parts = diffLines(before.text + '\n', after.text + '\n');
-  const lines = [];
-  for (const part of parts) {
-    const kind = part.added ? 'added' : part.removed ? 'removed' : 'same';
-    for (const line of part.value.split('\n').filter((l) => l.length)) lines.push({ kind, text: line });
-  }
-  // Keep unchanged lines only around changes so the diff stays short.
-  const keep = new Set();
-  lines.forEach((l, i) => {
-    if (l.kind !== 'same') for (let j = Math.max(0, i - 2); j <= Math.min(lines.length - 1, i + 2); j += 1) keep.add(j);
-  });
-  return {
-    title: after.title,
-    fromVersion,
-    toVersion,
-    lines: lines.filter((_, i) => keep.has(i)).slice(0, 200),
-    added: lines.filter((l) => l.kind === 'added').length,
-    removed: lines.filter((l) => l.kind === 'removed').length,
-  };
+  return { title: after.title, fromVersion, toVersion, ...textDiff(before.text, after.text) };
 });
 
 /** F6 fix-it: ask an independent person to approve (posts a comment as the user). */
@@ -371,7 +361,75 @@ resolver.define('getAdmin', async ({ context }) => {
         .map((r) => ({ seq: r.seq, issueKey: r.issueKey, at: r.approvedAt, by: r.approverId, to: r.transition?.to || null })),
     },
     auditorPage: await kvs.get('auditor-page'),
+    // Review Room observations (facts for auditors, never penalties).
+    reviewObservations: receipts.filter((r) => (r.reviewObservations || []).length).slice(-30).reverse()
+      .flatMap((r) => r.reviewObservations.map((o) => ({ seq: r.seq, issueKey: r.issueKey, risk: r.risk?.level || null, at: r.approvedAt, ...o }))),
   };
+});
+
+/* ------------------------------ Review Room ------------------------------ */
+
+/**
+ * Open the Review Room. The SERVER works out what is being approved (never
+ * the browser) and remembers it for this review: the fingerprint, each
+ * linked doc with the version last approved, and the ticket text.
+ */
+resolver.define('reviewStart', async ({ payload, context }) => {
+  const issueKey = payload?.issueKey || context.extension?.issue?.key;
+  await assertUserCanViewIssue(issueKey);
+  const config = await getConfig();
+  const a = await assess(issueKey, config);
+  const fingerprint = reviewFingerprint(a.evidence);
+  const lastApproved = (await getReceiptsForIssue(issueKey)).filter(isReleaseReceipt).at(-1) || null;
+  const approvedVersions = Object.fromEntries((lastApproved?.evidence?.pages || []).filter((p) => p.ok).map((p) => [p.id, p.version]));
+  const ctx = {
+    fingerprint,
+    pages: (a.evidence.pages || []).filter((p) => p.ok).map((p) => ({ id: p.id, title: p.title, version: p.version, approvedVersion: approvedVersions[p.id] || null })),
+    ticket: { key: a.evidence.root.key, summary: a.evidence.root.summary, text: a.evidence.root.text },
+  };
+  await kvs.set(`review-ctx:${issueKey}:${context.accountId}`, ctx);
+  const record = await recordReviewActivity(issueKey, context.accountId, fingerprint, 'summary');
+  return { pages: ctx.pages, review: summarizeReview(record, fingerprint) };
+});
+
+/** Open one section: returns its content and notes that it was opened. */
+resolver.define('reviewOpen', async ({ payload, context }) => {
+  const issueKey = payload?.issueKey || context.extension?.issue?.key;
+  const section = String(payload?.section || '');
+  if (!REVIEW_SECTIONS.includes(section)) throw new Error('Unknown review section.');
+  await assertUserCanViewIssue(issueKey);
+  const ctx = await kvs.get(`review-ctx:${issueKey}:${context.accountId}`);
+  if (!ctx) throw new Error('Open the Review Room first.');
+
+  let content = null;
+  if (section === 'spec') {
+    content = await Promise.all(ctx.pages.map(async (p) => {
+      try {
+        const after = await getPageText(p.id, p.version);
+        if (!p.approvedVersion || p.approvedVersion === p.version) {
+          return { ...p, mode: p.approvedVersion ? 'unchanged' : 'full', text: after.text.slice(0, 20000) };
+        }
+        const before = await getPageText(p.id, p.approvedVersion);
+        return { ...p, mode: 'diff', ...textDiff(before.text, after.text, 400) };
+      } catch (error) {
+        return { ...p, mode: 'error', error: `Could not load this page: ${error.message}` };
+      }
+    }));
+  } else if (section === 'ticket') {
+    content = ctx.ticket;
+  }
+  const record = await recordReviewActivity(issueKey, context.accountId, ctx.fingerprint, section);
+  return { section, content, review: summarizeReview(record, ctx.fingerprint) };
+});
+
+/** Optional approver note, saved with the review and frozen into the receipt. */
+resolver.define('reviewNote', async ({ payload, context }) => {
+  const issueKey = payload?.issueKey || context.extension?.issue?.key;
+  await assertUserCanViewIssue(issueKey);
+  const ctx = await kvs.get(`review-ctx:${issueKey}:${context.accountId}`);
+  if (!ctx) throw new Error('Open the Review Room first.');
+  const record = await saveReviewNote(issueKey, context.accountId, ctx.fingerprint, payload?.note);
+  return { review: summarizeReview(record, ctx.fingerprint) };
 });
 
 /* --------------------------- Change Autopilot --------------------------- */

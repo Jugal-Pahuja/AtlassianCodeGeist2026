@@ -8,7 +8,9 @@
  * Everything here is computed from the receipt chain, so it is based on
  * tamper-proof history rather than on data someone could quietly edit.
  */
+import { kvs } from '@forge/kvs';
 import { daysSince } from './util.js';
+import { loadAllReceipts } from './receipts.js';
 
 /**
  * Find pairs of people who approve each other's work.
@@ -62,4 +64,20 @@ export function findRubberStamps(receipts) {
 /** Is the (approver, owner) pair of this release part of a buddy ring? */
 export function ringForPair(rings, approverId, ownerId) {
   return rings.find((ring) => (ring.a === approverId && ring.b === ownerId) || (ring.a === ownerId && ring.b === approverId)) || null;
+}
+
+/**
+ * Buddy rings for the issue panel, without reading every receipt on every
+ * ticket view. The result is cached and rebuilt only when it could have
+ * changed: a new receipt was written (chain head moved), the buddy-ring
+ * settings changed, or a new day started (rings use a time window).
+ */
+export async function getBuddyRingsCached(config, now = new Date()) {
+  const head = (await kvs.get('chain:head')) || { seq: 0 };
+  const stamp = [head.seq, config.buddyMinApprovals, config.buddyWindowDays, now.toISOString().slice(0, 10)].join('|');
+  const cached = await kvs.get('rings-cache');
+  if (cached?.stamp === stamp) return cached.rings;
+  const rings = findBuddyRings(await loadAllReceipts(), config, now);
+  await kvs.set('rings-cache', { stamp, rings });
+  return rings;
 }

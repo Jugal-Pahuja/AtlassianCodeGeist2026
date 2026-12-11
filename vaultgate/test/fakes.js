@@ -88,6 +88,10 @@ export function createSite() {
     users: {},            // accountId -> { accountId, accountType, active, displayName }
     roles: {},            // roleId -> { name, members: [accountId] }
     roleRemovals: [],
+    // Permission checks for asUser() calls:
+    privateIssues: {},    // issue key -> [accountIds who may see it] (missing = everyone)
+    projectBrowsers: {},  // project key -> [accountIds who may browse it] (missing = everyone)
+    searchesAs: [],       // 'user' | 'app' for each search
   };
 
   function jira(path, opts = {}, asUser = false) {
@@ -161,9 +165,16 @@ export function createSite() {
     if (p === '/rest/api/3/search/jql' && opts.method === 'POST') {
       const { jql } = JSON.parse(opts.body);
       site.searches.push(jql);
+      site.searchesAs.push(asUser ? 'user' : 'app');
       const hit = Object.entries(site.searchResults).find(([needle]) => jql.includes(needle));
-      const keys = hit ? hit[1] : [];
+      // Searching as a user only returns issues that user may see.
+      const keys = (hit ? hit[1] : []).filter((k) => !asUser || !site.privateIssues[k] || site.privateIssues[k].includes(site.currentUser));
       return json(200, { issues: keys.map((k) => site.issues[k] || { key: k, fields: { summary: k } }), isLast: true });
+    }
+    if ((m = p.match(/^\/rest\/api\/3\/project\/([^/]+)$/)) && (!opts.method || opts.method === 'GET')) {
+      const allowed = site.projectBrowsers[m[1]];
+      if (asUser && allowed && !allowed.includes(site.currentUser)) return json(404, {});
+      return json(200, { key: m[1] });
     }
     if (p === '/rest/api/3/user') {
       const u = site.users[url.searchParams.get('accountId')];

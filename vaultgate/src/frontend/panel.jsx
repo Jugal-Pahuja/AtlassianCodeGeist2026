@@ -173,6 +173,7 @@ const BLOCK_LOOK = {
   AGENT: { tone: 'danger', title: 'AI agents cannot approve releases' },
   CAB: { tone: 'info', title: 'Waiting for a CAB member' },
   CODE: { tone: 'danger', title: 'Code evidence problem' },
+  REVIEW: { tone: 'info', title: 'Open the Review room first' },
 };
 
 // Icon and colour for the status card, per tone.
@@ -237,11 +238,11 @@ const RunsOnAtlassian = () => (
 const TabBar = ({ tabs, active, onSelect }) => (
   <Box xcss={tabBar}>
     <Inline space="space.050">
-      {tabs.map((t, i) => (
-        <Pressable key={t.label} xcss={i === active ? tabStyle.active : tabStyle.idle} onClick={() => onSelect(i)}>
+      {tabs.map((t) => (
+        <Pressable key={t.id} xcss={t.id === active ? tabStyle.active : tabStyle.idle} onClick={() => onSelect(t.id)}>
           <Inline space="space.075" alignBlock="center">
-            <Text weight={i === active ? 'semibold' : 'medium'} color={i === active ? 'color.text.selected' : 'color.text.subtle'}>{t.label}</Text>
-            {t.badge !== undefined && <Badge appearance={i === active ? 'primary' : 'default'}>{t.badge}</Badge>}
+            <Text weight={t.id === active ? 'semibold' : 'medium'} color={t.id === active ? 'color.text.selected' : 'color.text.subtle'}>{t.label}</Text>
+            {t.badge !== undefined && <Badge appearance={t.id === active ? 'primary' : 'default'}>{t.badge}</Badge>}
           </Inline>
         </Pressable>
       ))}
@@ -341,8 +342,14 @@ const Panel = () => {
   const [diffLoading, setDiffLoading] = useState(null);
   const [asked, setAsked] = useState({});
   const [asking, setAsking] = useState(null);
-  // Which tab is open: 0 Overview, 1 Approvers, 2 Readiness, 3 Evidence.
-  const [tab, setTab] = useState(0);
+  // Which tab is open: overview | review | approvers | readiness | evidence.
+  const [tab, setTab] = useState('overview');
+  // Review Room: loaded the first time the tab is opened.
+  const [rv, setRv] = useState(null); // { pages, review }
+  const [rvOpen, setRvOpen] = useState({}); // section -> content
+  const [rvBusy, setRvBusy] = useState(null);
+  const [rvNote, setRvNote] = useState('');
+  const [rvNoteSaved, setRvNoteSaved] = useState(false);
   // F7 break-glass dialog
   const [glassOpen, setGlassOpen] = useState(false);
   const [glassReason, setGlassReason] = useState('');
@@ -367,11 +374,49 @@ const Panel = () => {
   // Wrapped so the effect returns nothing (React expects nothing or a cleanup function).
   useEffect(() => { load(); }, []);
 
+  // Review Room: start (once) when the tab is first opened. The server works
+  // out what is being approved and notes that the review started.
+  useEffect(() => {
+    if (tab !== 'review' || rv || !data) return;
+    setRvBusy('start');
+    invoke('reviewStart', { issueKey: data.issueKey })
+      .then((r) => { setRv(r); setRvNote(r.review?.note || ''); })
+      .catch((e) => setError(e.message || String(e)))
+      .finally(() => setRvBusy(null));
+  }, [tab, data]);
+
+  const openSection = async (section) => {
+    setRvBusy(section);
+    try {
+      const r = await invoke('reviewOpen', { issueKey: data.issueKey, section });
+      setRvOpen((o) => ({ ...o, [section]: r.content ?? true }));
+      setRv((v) => ({ ...v, review: r.review }));
+    } catch (e) {
+      setError(e.message || String(e));
+    } finally {
+      setRvBusy(null);
+    }
+  };
+
+  const saveNote = async () => {
+    setRvBusy('note');
+    setRvNoteSaved(false);
+    try {
+      const r = await invoke('reviewNote', { issueKey: data.issueKey, note: rvNote });
+      setRv((v) => ({ ...v, review: r.review }));
+      setRvNoteSaved(true);
+    } catch (e) {
+      setError(e.message || String(e));
+    } finally {
+      setRvBusy(null);
+    }
+  };
+
   const showDiff = async (d) => {
     setDiffLoading(d.pageId);
     try {
       setDiff(await invoke('getDiff', { issueKey: data.issueKey, pageId: d.pageId, fromVersion: d.approvedVersion, toVersion: d.newVersion }));
-      setTab(0);
+      setTab('overview');
     } catch (e) {
       setError(e.message || String(e));
     } finally {
@@ -530,11 +575,13 @@ const Panel = () => {
 
   /* ------------------------------ tabs ------------------------------ */
 
+  const myReview = rv?.review || data.review || { opened: false };
   const tabs = [
-    { label: 'Overview' },
-    { label: 'Approvers', badge: receipt ? undefined : approverList.length },
-    { label: 'Readiness', badge: checks.length ? `${checksDone}/${checks.length}` : undefined },
-    { label: 'Evidence', badge: (people || []).length },
+    { id: 'overview', label: 'Overview' },
+    { id: 'review', label: 'Review room', badge: myReview.opened && myReview.current ? `${myReview.sections.length}/6` : undefined },
+    { id: 'approvers', label: 'Approvers', badge: receipt ? undefined : approverList.length },
+    { id: 'readiness', label: 'Readiness', badge: checks.length ? `${checksDone}/${checks.length}` : undefined },
+    { id: 'evidence', label: 'Evidence', badge: (people || []).length },
   ];
 
   /* ---- Overview ---- */
@@ -662,6 +709,196 @@ const Panel = () => {
     </Stack>
   );
 
+  /* ---- Review room: see exactly what you are approving ---- */
+  const SECTION_INFO = [
+    { id: 'summary', glyph: 'issue', title: 'What happens when you approve', hint: 'The ticket, its risk and lane, and the code that will be approved.' },
+    { id: 'spec', glyph: 'page', title: 'Spec changes', hint: 'Each linked Confluence page, compared with the version that was last approved.' },
+    { id: 'ticket', glyph: 'document', title: 'Ticket', hint: 'The full ticket text as it is now.' },
+    { id: 'code', glyph: 'code', title: 'Code', hint: 'Pull requests, who wrote and reviewed them, and the files they change.' },
+    { id: 'risk', glyph: 'warning', title: 'Risk and readiness', hint: 'Why it has this risk level, and which checks are done.' },
+    { id: 'people', glyph: 'people', title: 'Who was involved', hint: 'Everyone who created, edited or owns something in this release.' },
+  ];
+  const seen = new Set(myReview.current ? myReview.sections : []);
+  const minutes = (sec) => (sec >= 60 ? `${Math.round(sec / 60)} min` : `${sec}s`);
+
+  const sectionBody = (id) => {
+    const content = rvOpen[id];
+    if (id === 'summary') {
+      return (
+        <Stack space="space.075">
+          <Text>{`${evidence.root.key}: ${evidence.root.summary || ''}`}</Text>
+          <Inline space="space.075" shouldWrap>
+            {risk && <Lozenge appearance={RISK_LOOK[risk.level]}>{`Risk ${risk.level}`}</Lozenge>}
+            {autopilot.on && lane && LANE_LOOK[lane.lane] && <Lozenge appearance={LANE_LOOK[lane.lane].appearance}>{LANE_LOOK[lane.lane].text}</Lozenge>}
+            <Lozenge>{`Status: ${evidence.root.status}`}</Lozenge>
+          </Inline>
+          {code.latestMergeSha
+            ? <Inline space="space.100" alignBlock="center"><Subtle>Code that will be approved</Subtle><Code>{code.latestMergeSha.slice(0, 12)}</Code></Inline>
+            : <Subtle>No merged commit is linked yet.</Subtle>}
+          <Subtle>{viewerDecision.allowed ? 'You are independent of this work.' : (viewerDecision.message || '').split('\n')[0]}</Subtle>
+        </Stack>
+      );
+    }
+    if (id === 'spec') {
+      if (!Array.isArray(content) || !content.length) return <Subtle>No Confluence spec is linked to this ticket.</Subtle>;
+      return (
+        <Stack space="space.150">
+          {content.map((p) => (
+            <Stack key={p.id} space="space.050">
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Text weight="semibold">{p.title}</Text>
+                {p.mode === 'diff' && <Lozenge appearance="inprogress">{`v${p.approvedVersion} → v${p.version}`}</Lozenge>}
+                {p.mode === 'diff' && <Lozenge appearance="success">{`+${p.added}`}</Lozenge>}
+                {p.mode === 'diff' && <Lozenge appearance="removed">{`−${p.removed}`}</Lozenge>}
+                {p.mode === 'full' && <Lozenge>{`v${p.version} · first approval, full text`}</Lozenge>}
+                {p.mode === 'unchanged' && <Lozenge appearance="success">{`v${p.version} · unchanged since last approval`}</Lozenge>}
+              </Inline>
+              {p.mode === 'error' && <Text color="color.text.danger">{p.error}</Text>}
+              {p.mode === 'diff' && (p.lines || []).map((l, i) => (
+                <Box key={i} xcss={diffLine[l.kind]}>
+                  <Text size="small">{`${l.kind === 'added' ? '+ ' : l.kind === 'removed' ? '− ' : '  '}${l.text}`}</Text>
+                </Box>
+              ))}
+              {(p.mode === 'full' || p.mode === 'unchanged') && String(p.text || '').split('\n').filter(Boolean).slice(0, 80).map((line, i) => (
+                <Text key={i} size="small">{line}</Text>
+              ))}
+            </Stack>
+          ))}
+        </Stack>
+      );
+    }
+    if (id === 'ticket') {
+      const t = content && typeof content === 'object' ? content : null;
+      if (!t) return null;
+      return (
+        <Stack space="space.050">
+          <Text weight="semibold">{`${t.key}: ${t.summary || ''}`}</Text>
+          {String(t.text || '').split('\n').slice(1).filter(Boolean).slice(0, 120).map((line, i) => <Text key={i}>{line}</Text>)}
+        </Stack>
+      );
+    }
+    if (id === 'code') {
+      if (!prs.length) return <Subtle>{data.needsCode ? 'No signed code evidence yet, and this release needs it.' : 'No signed pull-request evidence on this ticket.'}</Subtle>;
+      return (
+        <Stack space="space.100">
+          {prs.map((p) => (
+            <Stack key={p.ref} space="space.050">
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Text weight="semibold">{p.ref}</Text>
+                <Lozenge appearance={p.state === 'MERGED' ? 'success' : 'inprogress'}>{p.state}</Lozenge>
+                {p.title && <Subtle>{p.title}</Subtle>}
+              </Inline>
+              <Inline space="space.075" alignBlock="center" shouldWrap>
+                <Subtle size="small">Written by</Subtle>
+                {p.author.accountId ? <User accountId={p.author.accountId} /> : <Text>{p.author.label}</Text>}
+                <Subtle size="small">· Reviewed by</Subtle>
+                {p.approvers.length ? p.approvers.map((x) => (x.accountId ? <User key={x.accountId} accountId={x.accountId} /> : <Text key={x.label}>{x.label}</Text>)) : <Text>nobody</Text>}
+              </Inline>
+            </Stack>
+          ))}
+          {(evidence.codeFiles || []).length > 0 && (
+            <Stack space="space.025">
+              <Subtle size="small">{`Files changed (${evidence.codeFiles.length})`}</Subtle>
+              {evidence.codeFiles.slice(0, 60).map((f) => <Code key={f}>{f}</Code>)}
+              {evidence.codeFiles.length > 60 && <Subtle size="small">{`…and ${evidence.codeFiles.length - 60} more`}</Subtle>}
+            </Stack>
+          )}
+        </Stack>
+      );
+    }
+    if (id === 'risk') {
+      return (
+        <Stack space="space.075">
+          {risk && <Text>{`Risk ${risk.level}: ${risk.reasons.join(' · ')}`}</Text>}
+          {checks.map((c) => (
+            <Inline key={c.id} space="space.075" alignBlock="center">
+              <Icon glyph={c.ok ? 'check-circle' : c.required ? 'cross-circle' : 'warning'} label="" size="small" color={c.ok ? 'color.icon.success' : c.required ? 'color.icon.danger' : 'color.icon.warning'} />
+              <Text>{c.ok ? c.title : `${c.title}: ${c.fix}`}</Text>
+            </Inline>
+          ))}
+          {autopilot.on && lane && (lane.reasons || []).map((r, i) => <Subtle key={i}>{r}</Subtle>)}
+        </Stack>
+      );
+    }
+    if (id === 'people') {
+      return (
+        <Stack space="space.075">
+          {(people || []).map((p) => (
+            <Inline key={p.accountId} space="space.100" alignBlock="center" shouldWrap>
+              <User accountId={p.accountId} />
+              <Subtle size="small">{p.entries.slice(0, 3).map((e) => e.label.replace(/^are /, 'is ')).join(' · ')}</Subtle>
+            </Inline>
+          ))}
+          {!(people || []).length && <Subtle>Nobody found in the chain.</Subtle>}
+        </Stack>
+      );
+    }
+    return null;
+  };
+
+  const reviewTab = (
+    <Stack space="space.200">
+      <Box xcss={card}>
+        <Inline space="space.150" alignBlock="center" spread="space-between" shouldWrap>
+          <Inline space="space.150" alignBlock="center">
+            <Icon glyph="watch" label="" size="medium" color="color.icon.subtle" />
+            <Stack space="space.025">
+              <Text weight="semibold">Everything you are approving, in one place</Text>
+              <Subtle>Open whatever you need, in any order. Your review is recorded with this approval.</Subtle>
+            </Stack>
+          </Inline>
+          {rvBusy === 'start'
+            ? <Spinner size="small" label="Preparing the review" />
+            : myReview.opened && (
+              <Subtle size="small">{myReview.current ? `Viewed ${myReview.sections.length} of 6 sections · ${minutes(myReview.durationSeconds)}` : 'The work changed since your last review'}</Subtle>
+            )}
+        </Inline>
+      </Box>
+      {data.requireReviewRoom && !receipt && (
+        <SectionMessage appearance="information">
+          <Text>Your bank's policy: the Review Room must be opened for the current version before you approve.</Text>
+        </SectionMessage>
+      )}
+
+      <Box xcss={card}>
+        <RowList
+          items={SECTION_INFO.map((x) => ({ ...x, key: x.id }))}
+          render={(x) => (
+            <Stack space="space.100">
+              <Inline space="space.150" alignBlock="center" spread="space-between">
+                <Inline space="space.100" alignBlock="center">
+                  <Icon glyph={x.glyph} label="" size="small" color="color.icon.subtle" />
+                  <Stack space="space.025">
+                    <Text weight="semibold">{x.title}</Text>
+                    <Subtle size="small">{x.hint}</Subtle>
+                  </Stack>
+                </Inline>
+                <Inline space="space.100" alignBlock="center">
+                  {seen.has(x.id) && <Lozenge appearance="success">Viewed</Lozenge>}
+                  {rvOpen[x.id] === undefined
+                    ? <LoadingButton isLoading={rvBusy === x.id} isDisabled={!rv} onClick={() => openSection(x.id)}>View</LoadingButton>
+                    : <Button appearance="subtle" onClick={() => setRvOpen((o) => { const n = { ...o }; delete n[x.id]; return n; })}>Hide</Button>}
+                </Inline>
+              </Inline>
+              {rvOpen[x.id] !== undefined && sectionBody(x.id)}
+            </Stack>
+          )}
+        />
+      </Box>
+
+      <Box xcss={card}>
+        <Stack space="space.100">
+          <CardTitle>Your note (optional)</CardTitle>
+          <TextArea value={rvNote} onChange={(e) => { setRvNote(e.target.value); setRvNoteSaved(false); }} placeholder="e.g. Checked the rollback steps with the ops team." />
+          <Inline space="space.100" alignBlock="center">
+            <LoadingButton isLoading={rvBusy === 'note'} isDisabled={!rv} onClick={saveNote}>Save note</LoadingButton>
+            {rvNoteSaved && <Subtle size="small">Saved with your review.</Subtle>}
+          </Inline>
+        </Stack>
+      </Box>
+    </Stack>
+  );
+
   /* ---- Approvers (F6 + F11) ---- */
   const approversTab = (
     <Stack space="space.200">
@@ -691,7 +928,7 @@ const Panel = () => {
         <Box xcss={statusCard.success}>
           <Inline space="space.100" alignBlock="center">
             <Icon glyph="check-circle" label="" color="color.icon.success" />
-            <Text>You are independent of this work. Move the ticket to your approval status when you're ready.</Text>
+            <Text>You are independent of this work. Look through the Review room, then move the ticket to your approval status when you're ready.</Text>
           </Inline>
         </Box>
       )}
@@ -938,6 +1175,24 @@ const Panel = () => {
                 </Stack>
               </Field>
             </Stack>
+            {Object.keys(receipt.reviews || {}).length > 0 && (
+              <Stack space="space.075">
+                <Subtle>How it was reviewed</Subtle>
+                {Object.entries(receipt.reviews).map(([id, r]) => (
+                  <Inline key={id} space="space.100" alignBlock="center" shouldWrap>
+                    <User accountId={id} />
+                    <Subtle size="small">{r.opened ? `viewed ${r.sections.length} of 6 sections · ${minutes(r.durationSeconds)}${r.current ? '' : ' · an earlier version'}` : 'did not open the Review Room'}</Subtle>
+                    {r.note && <Text size="small">{`"${r.note}"`}</Text>}
+                  </Inline>
+                ))}
+                {(receipt.reviewObservations || []).map((o, i) => (
+                  <Inline key={`o${i}`} space="space.075" alignBlock="center">
+                    <Icon glyph="info" label="" size="small" color="color.icon.subtle" />
+                    <Subtle size="small">{`Observation: ${o.text}`}</Subtle>
+                  </Inline>
+                ))}
+              </Stack>
+            )}
             {(receipt.ruleTags || []).length > 0 && (
               <TagGroup>{receipt.ruleTags.map((t) => <Tag key={t} text={t} />)}</TagGroup>
             )}
@@ -977,7 +1232,10 @@ const Panel = () => {
               </Stack>
             </Inline>
             <ButtonGroup>
-              {showFindApprover && <Button appearance="primary" onClick={() => setTab(1)}>Find an approver</Button>}
+              {showFindApprover && <Button appearance="primary" onClick={() => setTab('approvers')}>Find an approver</Button>}
+              {!receipt && viewerDecision.allowed && !(myReview.opened && myReview.current) && (
+                <Button appearance="primary" onClick={() => setTab('review')}>Review what you're approving</Button>
+              )}
               <LoadingButton appearance="subtle" isLoading={refreshing} onClick={load}>Refresh</LoadingButton>
             </ButtonGroup>
           </Inline>
@@ -1040,10 +1298,11 @@ const Panel = () => {
       {/* 3. Tabs */}
       <Stack space="space.200">
         <TabBar tabs={tabs} active={tab} onSelect={setTab} />
-        {tab === 0 && overview}
-        {tab === 1 && approversTab}
-        {tab === 2 && readinessTab}
-        {tab === 3 && evidenceTab}
+        {tab === 'overview' && overview}
+        {tab === 'review' && reviewTab}
+        {tab === 'approvers' && approversTab}
+        {tab === 'readiness' && readinessTab}
+        {tab === 'evidence' && evidenceTab}
       </Stack>
 
       {/* F7 break-glass dialog */}
