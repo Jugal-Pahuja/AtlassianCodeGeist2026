@@ -24,6 +24,10 @@ modules:
       name: "VaultGate: independent approver"
       description: Blocks the transition if the person approving created, edited or owns the ticket, its linked tickets (up to 2 steps back) or its linked Confluence docs. Records a tamper-proof receipt when it passes.
       function: validate
+    - key: vaultgate-review-validator
+      name: "VaultGate: independent reviewer"
+      description: Put on the transition to Done. On VaultGate's emergency-override review tickets, blocks the person who used or approved the override from closing its review. Other tickets pass untouched.
+      function: validate-review
 
   # Makes VaultGate's status searchable in JQL:  vaultgateState = "DRIFT"
   jira:entityProperty:
@@ -106,6 +110,7 @@ modules:
         - draft-rule-tasks
         - pick-audit-sample
         - report-deployment
+        - register-ai-change
 
   action:
     - key: check-release
@@ -341,6 +346,8 @@ modules:
       handler: index.handler
     - key: validate
       handler: index.validate
+    - key: validate-review
+      handler: index.validateReview
     - key: on-issue-updated
       handler: index.onIssueUpdated
     - key: on-page-updated

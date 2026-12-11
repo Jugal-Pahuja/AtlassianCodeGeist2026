@@ -31,11 +31,22 @@ import {
 } from './lib/review.js';
 import { getState } from './lib/state.js';
 import { findBuddyRings, findRubberStamps, ringForPair, getBuddyRingsCached } from './lib/insights.js';
-import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue } from './lib/jira.js';
+import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue, getAssignableUsers } from './lib/jira.js';
 import { kvs } from '@forge/kvs';
 import { assess, decide, signPromise, needsPromise, PROMISE_ITEMS } from './lib/gate.js';
 import { findApprovers, handoverNote } from './lib/approvers.js';
 import { invokeBreakGlass, getBreakGlassLog } from './lib/breakglass.js';
+import { reviewersFor } from './reviewValidator.js';
+
+/** F7: who may close a break-glass review ticket (anyone but the override's people). */
+async function reviewView(entry, reviewKey, viewerId) {
+  const blocked = await reviewersFor(entry);
+  const reviewers = (await getAssignableUsers(reviewKey, 50))
+    .filter((u) => u.accountType === 'atlassian' && u.active !== false && !blocked.has(u.accountId))
+    .slice(0, 5)
+    .map((u) => ({ accountId: u.accountId }));
+  return { viewerBlocked: blocked.has(viewerId), reviewers };
+}
 import { breakGlassAllowed } from './lib/policy.js';
 import {
   buildScorecard, buildAuditPack, publishAuditRoom, pickSample, buildSamplePack, allRuleTags, upsertPage, attachJson,
@@ -90,6 +101,17 @@ resolver.define('getOverview', async ({ payload, context }) => {
   const issue = await getIssue(issueKey);
   if (isIncident({ projectKey: issue.fields?.project?.key, issueType: issue.fields?.issuetype?.name }, config)) {
     return incidentView(issue, config);
+  }
+  // F7: VaultGate's own break-glass review ticket is not a release.
+  const review = (await getBreakGlassLog()).find((e) => e.reviewKey === issueKey);
+  if (review) {
+    return {
+      mode: 'breakGlassReview', issueKey, releaseKey: review.issueKey,
+      reason: review.reason || null, incidentKey: review.incidentKey || null,
+      at: review.at, deadline: review.deadline, reviewedAt: review.reviewedAt || null,
+      status: issue.fields?.status?.name || null,
+      ...(await reviewView(review, issueKey, context.accountId)),
+    };
   }
   const viewerId = context.accountId;
 
@@ -281,6 +303,26 @@ resolver.define('requestApproval', async ({ payload, context }) => {
     ),
     // F11 handover note so the approver knows what to look at.
     ...handoverNote(evidence, a.risk, a.precheck).split('\n').map((line) => adf.paragraph(adf.text(line))),
+  ]);
+  return { ok: true };
+});
+
+/** F7: ask an independent person to close a break-glass review ticket. */
+resolver.define('requestReview', async ({ payload, context }) => {
+  const { issueKey, accountId } = payload || {};
+  await assertUserCanViewIssue(issueKey);
+  const entry = (await getBreakGlassLog()).find((e) => e.reviewKey === issueKey);
+  if (!entry) throw new Error('This is not a VaultGate emergency review ticket.');
+  // Re-check on the server: never trust the UI's list.
+  if ((await reviewersFor(entry)).has(accountId)) {
+    throw new Error('That person used or approved the override, so they cannot review it.');
+  }
+  await addUserComment(issueKey, [
+    adf.paragraph(
+      adf.mention(accountId),
+      adf.text(` could you review the emergency release ${entry.issueKey} and move this ticket to Done? VaultGate confirmed you did not use or approve the override, so you are an independent reviewer. `),
+      adf.text('(Requested by '), adf.mention(context.accountId), adf.text(')'),
+    ),
   ]);
   return { ok: true };
 });

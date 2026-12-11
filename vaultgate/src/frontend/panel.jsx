@@ -335,6 +335,66 @@ const IncidentView = ({ data, reload }) => {
 
 /* ================================ panel ================================ */
 
+// F7: shown on VaultGate's own break-glass review ticket (not a release).
+const BreakGlassReviewView = ({ data, reload, refreshing }) => {
+  const [asking, setAsking] = useState(null);
+  const [asked, setAsked] = useState({});
+  const [askError, setAskError] = useState(null);
+  const ask = async (accountId) => {
+    setAsking(accountId);
+    setAskError(null);
+    try {
+      await invoke('requestReview', { issueKey: data.issueKey, accountId });
+      setAsked((m) => ({ ...m, [accountId]: true }));
+    } catch (e) {
+      setAskError(e.message || String(e));
+    } finally {
+      setAsking(null);
+    }
+  };
+  const reviewers = data.reviewers || [];
+  return (
+  <Stack space="space.150">
+    {data.reviewedAt ? (
+      <SectionMessage appearance="success" title="Emergency review done">
+        <Text>{`${data.releaseKey} was reviewed on ${when(data.reviewedAt)}. It is no longer temporary.`}</Text>
+      </SectionMessage>
+    ) : data.viewerBlocked ? (
+      <SectionMessage appearance="warning" title="You cannot close this review">
+        <Text>{`You used or approved the emergency override on ${data.releaseKey}, so you cannot move this ticket to Done.`}</Text>
+        <Text>{`Next: ask an independent person (someone who did not use or approve the override) to review ${data.releaseKey} and move this ticket to Done. Review due: ${when(data.deadline)}.`}</Text>
+      </SectionMessage>
+    ) : (
+      <SectionMessage appearance="information" title={`Emergency review for ${data.releaseKey}`}>
+        <Text>{`This ticket is not a release, so it is not approved. Check what was shipped in ${data.releaseKey} under the emergency override, then move this ticket to Done. The person who used or approved the override cannot close this review.`}</Text>
+        <Text>{`Review due: ${when(data.deadline)}.`}</Text>
+      </SectionMessage>
+    )}
+    <Text>{`Override used: ${when(data.at)}. Reason: ${(data.reason || '—').replace(/\.+$/, '')}${data.incidentKey ? ` · Incident ${data.incidentKey}` : ''}.`}</Text>
+    {data.status && <Text>{`Current status: ${data.status}`}</Text>}
+    {!data.reviewedAt && <Text>{`After you move it to Done, VaultGate clears ${data.releaseKey} on its next check.`}</Text>}
+    {!data.reviewedAt && data.viewerBlocked && (
+      <Stack space="space.100">
+        <Heading as="h4" size="xsmall">Find an independent reviewer</Heading>
+        {reviewers.length === 0 && <Text>No independent person found among the people who can be assigned this ticket.</Text>}
+        {reviewers.map((r) => (
+          <Inline key={r.accountId} space="space.100" alignBlock="center" spread="space-between">
+            <User accountId={r.accountId} />
+            {asked[r.accountId]
+              ? <Lozenge appearance="success">Asked</Lozenge>
+              : <LoadingButton appearance="primary" isLoading={asking === r.accountId} onClick={() => ask(r.accountId)}>Ask</LoadingButton>}
+          </Inline>
+        ))}
+        {askError && <SectionMessage appearance="error"><Text>{askError}</Text></SectionMessage>}
+      </Stack>
+    )}
+    <Inline>
+      <LoadingButton appearance="default" isLoading={refreshing} onClick={reload}>Refresh</LoadingButton>
+    </Inline>
+  </Stack>
+  );
+};
+
 const Panel = () => {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -473,6 +533,7 @@ const Panel = () => {
   }
   if (!data) return <Spinner label="Checking the approval chain" />;
   if (data.mode === 'incident') return <IncidentView data={data} reload={load} />;
+  if (data.mode === 'breakGlassReview') return <BreakGlassReviewView data={data} reload={load} refreshing={refreshing} />;
 
   /* ----------------------- work out what to show ----------------------- */
 

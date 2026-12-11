@@ -21,6 +21,7 @@ import { savePending, markGuardedStatus } from './lib/receipts.js';
 import { getUser } from './lib/jira.js';
 import { currentCommit } from './lib/shipcheck.js';
 import { getReviewRecord, summarizeReview, reviewFingerprint } from './lib/review.js';
+import { getBreakGlassLog } from './lib/breakglass.js';
 
 export async function validate(args) {
   const issueKey = args.issue?.key;
@@ -31,6 +32,17 @@ export async function validate(args) {
   try {
     if (!issueKey || !approverId) {
       return { result: false, errorMessage: 'VaultGate could not identify the ticket or the approver.' };
+    }
+
+    // F7: a break-glass review ticket (created by VaultGate) is not a release,
+    // so the release checks (pre-check, SoD, quorum...) do not apply to it.
+    // It is completed by moving it to Done, never approved.
+    const review = (await getBreakGlassLog()).find((e) => e.reviewKey === issueKey);
+    if (review) {
+      return {
+        result: false,
+        errorMessage: `VaultGate: ${issueKey} is the emergency-override review for ${review.issueKey}, not a release, so it is not approved. Next: review what happened on ${review.issueKey}, then move ${issueKey} to Done.`,
+      };
     }
 
     // Hard lock "no approval without a receipt": remember which status this
