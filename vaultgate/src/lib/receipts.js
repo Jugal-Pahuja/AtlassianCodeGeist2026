@@ -27,12 +27,13 @@ import { hashValue, padSeq, unique } from './util.js';
 export const GENESIS = 'GENESIS';
 
 /**
- * Is this receipt a real release approval? Settings changes (F17) and
- * BYPASS alarms (an approval that skipped VaultGate) also live in the chain,
- * but must never be counted as approved releases.
+ * Is this receipt a real release approval? Settings changes (F17), BYPASS
+ * alarms (an approval that skipped VaultGate) and control self-test runs
+ * also live in the chain, but must never be counted as approved releases.
  */
+export const NON_RELEASE_KINDS = ['CONFIG_CHANGE', 'BYPASS', 'SELF_TEST'];
 export function isReleaseReceipt(r) {
-  return Boolean(r) && r.kind !== 'CONFIG_CHANGE' && r.kind !== 'BYPASS';
+  return Boolean(r) && !NON_RELEASE_KINDS.includes(r.kind);
 }
 
 /** The part of a receipt that is fingerprinted (everything except `hash`). */
@@ -89,7 +90,16 @@ export async function verifyChain() {
   const receipts = await loadAllReceipts();
   const result = verifyReceiptList(receipts);
   if (!result.ok) return { ...result, count: receipts.length };
-  const head = await kvs.get('chain:head');
+  let head = await kvs.get('chain:head');
+  // A head that is merely BEHIND a correctly linked chain (an approval whose
+  // head update had not landed yet) is moved forward. A head AHEAD of the
+  // receipts, or pointing at a different fingerprint, still means receipts
+  // were removed or changed.
+  const atHead = head && receipts[head.seq - 1];
+  if (head && head.seq < receipts.length && atHead && atHead.hash === head.hash) {
+    head = { seq: receipts.length, hash: result.headHash };
+    await kvs.set('chain:head', head);
+  }
   if (receipts.length && (!head || head.hash !== result.headHash || head.seq !== receipts.length)) {
     return { ok: false, brokenAt: head?.seq, count: receipts.length, reason: 'The chain head does not match the newest receipt. Receipts may have been removed from the end.' };
   }
@@ -109,22 +119,39 @@ export async function getReceiptsForIssue(issueKey) {
 /**
  * Append a new receipt to the chain.
  *
- * The receipt, the new head and all indexes are written in ONE KVS
- * transaction, so a crash can never leave a half-written chain.
+ * Race-safe numbering: the receipt's slot (receipt:<seq>) is CLAIMED with a
+ * "write only if it does not exist yet" storage write. If two approvals
+ * finish at the same instant, only one can claim a number; the other sees
+ * the slot taken, catches up to that receipt and retries with the next
+ * number, so the chain never forks.
  *
- * Note: two approvals finishing in the same instant could race for the same
- * sequence number. The verification step would expose that as a broken link,
- * so it is detectable, never silent.
+ * The head and the indexes are then written in one transaction. If that
+ * second step ever fails, the receipt itself is already safely in the
+ * chain, and the next append (or verification) moves the head forward.
  */
+const MAX_APPEND_ATTEMPTS = 8;
+
 export async function appendReceipt(data, { trackApproval = true } = {}) {
-  const head = (await kvs.get('chain:head')) || { seq: 0, hash: GENESIS };
-  const receipt = {
-    ...data,
-    seq: head.seq + 1,
-    prevHash: head.hash,
-    writtenAt: new Date().toISOString(),
-  };
-  receipt.hash = computeReceiptHash(receipt);
+  let head = (await kvs.get('chain:head')) || { seq: 0, hash: GENESIS };
+  let receipt = null;
+  for (let attempt = 0; attempt < MAX_APPEND_ATTEMPTS && !receipt; attempt += 1) {
+    // Catch up with receipts that exist beyond the stored head (written by
+    // an approval that finished a moment ago).
+    for (let next = await kvs.get(`receipt:${padSeq(head.seq + 1)}`); next; next = await kvs.get(`receipt:${padSeq(head.seq + 1)}`)) {
+      head = { seq: next.seq, hash: next.hash };
+    }
+    const candidate = { ...data, seq: head.seq + 1, prevHash: head.hash, writtenAt: new Date().toISOString() };
+    candidate.hash = computeReceiptHash(candidate);
+    try {
+      await kvs.set(`receipt:${padSeq(candidate.seq)}`, candidate, { keyPolicy: 'FAIL_IF_EXISTS' });
+      receipt = candidate;
+    } catch (error) {
+      // Slot taken by someone else: loop, catch up and try the next number.
+      const holder = await kvs.get(`receipt:${padSeq(candidate.seq)}`);
+      if (!holder) throw error; // a real storage error, not a race
+    }
+  }
+  if (!receipt) throw new Error('VaultGate could not number the receipt (too many approvals at the same moment). Please try again.');
 
   const issueSeqs = (await kvs.get(`issue-receipts:${receipt.issueKey}`)) || [];
   const active = (await kvs.get('active')) || {};
@@ -134,12 +161,13 @@ export async function appendReceipt(data, { trackApproval = true } = {}) {
   const pageIds = unique((receipt.evidence?.pages || []).filter((p) => p.ok).map((p) => p.id));
   const pageIndexes = await Promise.all(pageIds.map(async (id) => ({ id, list: (await kvs.get(`page-index:${id}`)) || [] })));
 
+  // Never move the head backwards (another approval may already be ahead).
+  const currentHead = (await kvs.get('chain:head')) || { seq: 0 };
   let tx = kvs.transact()
-    .set(`receipt:${padSeq(receipt.seq)}`, receipt)
-    .set('chain:head', { seq: receipt.seq, hash: receipt.hash })
     .set(`issue-receipts:${receipt.issueKey}`, [...issueSeqs, receipt.seq])
     .set('active', active);
-  // KVS transactions allow 25 operations; we use 4 + one per page (max 15 pages).
+  if (receipt.seq > currentHead.seq) tx = tx.set('chain:head', { seq: receipt.seq, hash: receipt.hash });
+  // KVS transactions allow 25 operations; we use 3 + one per page (max 15 pages).
   for (const { id, list } of pageIndexes) {
     tx = tx.set(`page-index:${id}`, unique([...list, receipt.issueKey]));
   }

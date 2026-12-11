@@ -114,6 +114,20 @@ export function runPrecheck(evidence, risk) {
       fix: 'Mention how this was tested (test plan, results or QA sign-off).',
     },
     {
+      id: 'blockers',
+      title: 'No open blocking tickets',
+      ok: !(root.openBlockers || []).length,
+      required: false,
+      fix: `Finish or unlink the tickets that block this one${(root.openBlockers || []).length ? ` (${root.openBlockers.slice(0, 5).join(', ')})` : ''}.`,
+    },
+    {
+      id: 'spec-tasks',
+      title: 'Spec checklist complete',
+      ok: !(evidence.pages || []).some((p) => p.ok && p.openTasks > 0),
+      required: false,
+      fix: `Tick or remove the open checklist items in the linked spec${(evidence.pages || []).filter((p) => p.ok && p.openTasks > 0).map((p) => ` "${p.title}" (${p.openTasks} open)`).join(',')}.`,
+    },
+    {
       id: 'security',
       title: 'Security sign-off',
       ok: !highRisk || labels.includes('security-reviewed') || /security (review|sign-?off)/.test(text),

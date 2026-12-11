@@ -36,7 +36,7 @@ const DAY = 24 * 3600 * 1000;
 export function buildHome(input) {
   const {
     receipts = [], blocks = [], breakGlass = [], verification = { ok: true }, config = {},
-    checkRuns = null, hasSecret = false, twgConnected = false, proposal = null, now = new Date(),
+    checkRuns = null, hasSecret = false, twgConnected = false, proposal = null, now = new Date(), anchor = null,
   } = input;
   const releases = receipts.filter(isReleaseReceipt);
   const normal = releases.filter((r) => r.kind !== 'BREAK_GLASS');
@@ -71,6 +71,11 @@ export function buildHome(input) {
       : (config.cabMembers || []).length
         ? { id: 'cab', status: 'done', title: 'CAB members set', detail: `${config.cabMembers.length} member(s).` }
         : { id: 'cab', status: 'todo', title: 'Add CAB members', detail: 'Change Autopilot is on, so NORMAL changes need a CAB member and are blocked until one is added.', fix: 'settings:people' },
+    !anchor
+      ? { id: 'anchor', status: 'optional', title: 'Chain not anchored in Confluence yet', detail: 'Optional: an independent copy of the chain head in Confluence. Done weekly once an Audit Room space is set, or now from Approvals → Receipt chain.', fix: 'chain' }
+      : anchor.ok
+        ? { id: 'anchor', status: 'done', title: 'Chain anchored in Confluence', detail: `Receipt #${anchor.seq} matches the Confluence anchor.` }
+        : { id: 'anchor', status: 'todo', title: 'Chain does not match its Confluence anchor', detail: anchor.reason, fix: 'chain' },
     twgConnected
       ? { id: 'twg', status: 'done', title: 'Teamwork Graph connected', detail: 'Release status is visible in Rovo search.' }
       : { id: 'twg', status: 'optional', title: 'Teamwork Graph not connected', detail: 'Optional: Atlassian Administration → Apps → Connected apps → VaultGate → Connections → Connect.' },
@@ -78,7 +83,7 @@ export function buildHome(input) {
 
   // Recent activity: approvals, bypasses and blocks, newest first.
   const recent = [
-    ...receipts.filter((r) => r.kind !== 'CONFIG_CHANGE').slice(-15).map((r) => ({
+    ...receipts.filter((r) => r.kind !== 'CONFIG_CHANGE' && r.kind !== 'SELF_TEST').slice(-15).map((r) => ({
       at: r.approvedAt,
       kind: r.kind === 'BYPASS' ? 'bypass' : 'approved',
       issueKey: r.issueKey,
@@ -97,6 +102,7 @@ export function buildHome(input) {
   // Alerts that need a person.
   const alerts = [];
   if (!verification.ok) alerts.push({ level: 'error', text: `The receipt chain is broken at #${verification.brokenAt}. Someone may have changed a stored record.` });
+  if (anchor && !anchor.ok) alerts.push({ level: 'error', text: `Chain anchor mismatch: ${anchor.reason}` });
   if (bypasses.length) alerts.push({ level: 'error', text: `${bypasses.length} approval(s) skipped VaultGate. Check the workflow of those projects.` });
   const overdue = breakGlass.filter((g) => !g.reviewedAt && g.deadline && Date.parse(g.deadline) < now.getTime());
   if (overdue.length) alerts.push({ level: 'warning', text: `${overdue.length} emergency override review(s) are overdue.` });

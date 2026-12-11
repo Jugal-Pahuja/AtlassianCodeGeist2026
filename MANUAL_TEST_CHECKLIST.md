@@ -3,7 +3,7 @@
 This list covers everything added from **6 to 11 Dec 2026** (commits `bfb7195`, `11bc490` and `ddf6d1b`).
 Tick each box as you go. If something fails, note **what you did, what you expected, what you saw**, and take a screenshot.
 
-Automated tests already pass (`cd vaultgate && npm test` → **148 passing**). This checklist is about checking it on the **real Jira site**.
+Automated tests already pass (`cd vaultgate && npm test` → **160 passing**). This checklist is about checking it on the **real Jira site**.
 
 - **Site:** https://one-atlas-zsuy.atlassian.net
 - **Environment:** development (deploy the latest `main` first; the deploy output must still say "eligible for the Runs on Atlassian program")
@@ -279,6 +279,19 @@ Open Rovo chat → pick the **VaultGate** agent. Every answer must come from Vau
 - [ ] With **no** code evidence secret generated, a HIGH-risk release with no attestation is **not blocked**; the panel shows an information note "code evidence is not set up yet…", and Home shows the secret as a setup step.
 - [ ] After generating the secret (Settings → Code evidence), the same release **is** blocked until CI sends signed evidence.
 - [ ] Settings → Change control → add a freeze window with a bad date (e.g. "tomorrow") → **Save** shows a clear error ("start and end must look like 2026-12-30 18:30"); nothing is silently dropped.
+
+## 5h. Control self-test, chain anchor, NOT CHECKED, control IDs
+
+- [ ] **Control self-test:** admin → **Approvals → Control self-test** → **Run self-test** → every attack row shows **Blocked**, the last row (control case) shows **Allowed (expected)**, header says **17 of 17 passed**. Reload: the last run is still shown with its date and record number.
+- [ ] The run appears in **Approvals → Receipt chain** as a self-test record, the chain stays intact, and Home's "approvals recorded" number does **not** go up.
+- [ ] **Chain anchor:** with an Audit Room space set, **Approvals → Receipt chain → Anchor now** → status **Matches**, link opens the Confluence page "VaultGate chain anchor". Home → Setup shows "Chain anchored in Confluence" ✅.
+- [ ] Edit that Confluence page and delete the `VAULTGATE-ANCHOR` line → reload admin → **Mismatch** and a red alert on Home. Click **Anchor now** again to restore.
+- [ ] **NOT CHECKED:** link a ticket to a Confluence page VaultGate cannot read (a restricted page) → approving is refused: "could not read part of this release… Confluence page …". The Spec docs box says "1 doc not checked".
+- [ ] Settings → **Rules** → turn **off** "Block approval when part of the release can't be read" → the same approval goes through; **Audit → Auditor Autopilot** on that release says **NOT_CHECKED** (not OK). Turn it back on.
+- [ ] **Control IDs:** when blocked, the status card shows a small code like `VG-SOD-1`; hovering shows what it checks and related frameworks (ISO 27001, PCI DSS, DORA, SOX) with a "guidance, not legal advice" note. The Approvers tab shows the code next to each reason; self-reviewed pull requests show `VG-CODE-1`.
+- [ ] **Audit answers** list failed controls as "VG-SOD-1: …"; the published Confluence response has a "Controls tested" table.
+- [ ] **Readiness suggestions:** a ticket with an open "is blocked by" link shows **Suggested: No open blocking tickets (OPS-9)**; a linked spec with unticked checklist items shows **Suggested: Spec checklist complete**. Neither blocks approval.
+- [ ] **Find tickets** buttons on Home open Jira search with the right JQL (e.g. Changed after approval → `vaultgateState = "DRIFT"`).
 
 ---
 

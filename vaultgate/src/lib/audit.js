@@ -91,7 +91,7 @@ export function buildAuditPack(allReceipts, breakGlassLog, scorecard) {
 export function searchReceipts(allReceipts, { text, from, to, limit = 25 } = {}) {
   const needle = String(text || '').toLowerCase().trim();
   return allReceipts
-    .filter((r) => r.kind !== 'CONFIG_CHANGE')
+    .filter((r) => r.kind !== 'CONFIG_CHANGE' && r.kind !== 'SELF_TEST')
     .filter((r) => (!from || r.approvedAt >= from) && (!to || r.approvedAt <= to))
     .filter((r) => !needle || [r.issueKey, r.summary, r.projectKey, ...(r.evidence?.pages || []).map((p) => p.title)]
       .some((v) => String(v || '').toLowerCase().includes(needle)))

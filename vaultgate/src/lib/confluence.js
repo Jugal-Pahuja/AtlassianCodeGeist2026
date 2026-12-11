@@ -67,6 +67,8 @@ export async function describePage(pageId) {
       ownerId: page.ownerId,
       authorId: page.authorId,
       bodyHash: sha256(page.body?.storage?.value || ''),
+      // Unticked items in the page's Confluence task list (checklist).
+      openTasks: ((page.body?.storage?.value || '').match(/<ac:task-status>\s*incomplete\s*<\/ac:task-status>/g) || []).length,
       webui: page._links?.webui,
       editors,
     };

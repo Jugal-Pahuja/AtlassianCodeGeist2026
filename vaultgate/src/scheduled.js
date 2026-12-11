@@ -19,6 +19,7 @@ import { getBreakGlassLog } from './lib/breakglass.js';
 import { activeFreeze } from './lib/policy.js';
 import { getReplay, replayStep } from './lib/replay.js';
 import { publishWeekly } from './lib/board.js';
+import { publishAnchor } from './lib/anchor.js';
 
 export async function sweep() {
   const config = await getConfig();
@@ -161,8 +162,17 @@ export async function hourly(now = new Date()) {
 
 /** F27: Monday plain-English risk summary written to Confluence. */
 export async function weekly(now = new Date()) {
+  const config = await getConfig();
+  // Anchor the receipt chain head in Confluence (independent witness).
+  if (config.auditSpaceKey) {
+    try {
+      await publishAnchor(config.auditSpaceKey, now);
+    } catch (error) {
+      console.warn(`VaultGate chain anchor: ${error.message}`);
+    }
+  }
   try {
-    return await publishWeekly(await getConfig(), now);
+    return await publishWeekly(config, now);
   } catch (error) {
     console.warn(`VaultGate weekly summary: ${error.message}`);
     return null;

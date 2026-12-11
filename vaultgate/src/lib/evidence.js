@@ -86,6 +86,9 @@ export async function collectEvidence(issueKey, config) {
   const issues = []; // tickets visited, for the chain map
   const pages = []; // Confluence pages visited
   const warnings = [];
+  // Parts of the chain VaultGate could NOT read (no access, deleted, error).
+  // They were not checked, which is different from "checked and clean".
+  const unchecked = [];
 
   const seenIssues = new Set();
   const seenPages = new Set();
@@ -120,6 +123,7 @@ export async function collectEvidence(issueKey, config) {
         return { item, issue, changelog, pageIds };
       } catch (error) {
         warnings.push(`Could not read ticket ${item.key}: ${error.message}`);
+        unchecked.push({ kind: 'issue', ref: item.key, reason: error.message });
         return null;
       }
     }));
@@ -144,6 +148,11 @@ export async function collectEvidence(issueKey, config) {
           updated: f.updated,
           // Fingerprint of what the ticket *says*, so later edits are detectable.
           contentHash: hashValue({ summary: f.summary || '', description: f.description || null }),
+          // Linked tickets that block this one and are not done yet (Jira
+          // includes each linked ticket's status in the link itself).
+          openBlockers: (f.issuelinks || [])
+            .filter((l) => l.inwardIssue && /block/i.test(l.type?.inward || '') && l.inwardIssue.fields?.status?.statusCategory?.key !== 'done')
+            .map((l) => l.inwardIssue.key),
           assigneeId: f.assignee?.accountId || null,
           reporterId: f.reporter?.accountId || null,
           creatorId: f.creator?.accountId || null,
@@ -230,6 +239,7 @@ ${adfToText(f.description)}`.slice(0, 20000),
   for (const { id, hop, viaIssue, info } of described) {
     if (!info.ok) {
       warnings.push(`Could not read linked Confluence page ${id} (${info.status || 'error'}). It was not checked.`);
+      unchecked.push({ kind: 'page', ref: id, reason: info.status === 403 || info.status === 401 ? 'VaultGate has no access to this page' : info.status === 404 ? 'page not found (deleted or moved)' : (info.error || 'could not be read') });
       pages.push({ id, hop, viaIssue, ok: false, title: `Page ${id}` });
       continue;
     }
@@ -242,6 +252,7 @@ ${adfToText(f.description)}`.slice(0, 20000),
       hop,
       viaIssue,
       ok: true,
+      openTasks: info.openTasks || 0,
     });
     const where = hop === 0 ? `the linked doc "${info.title}"` : `"${info.title}" (linked from ${viaIssue})`;
     // Group versions per author so the reason reads "edited ... (v2, v5)".
@@ -289,6 +300,7 @@ ${adfToText(f.description)}`.slice(0, 20000),
     codeProperty = await getIssueProperty(root.key, ATTESTATION_PROPERTY);
   } catch (error) {
     warnings.push(`Could not read the code evidence on ${root.key} (${error.message}). Code authors were not checked.`);
+    unchecked.push({ kind: 'code', ref: root.key, reason: error.message });
   }
   const verified = verifyAttestations(codeProperty, root.key, codeProperty ? await getIntakeSecret() : null);
   const code = codeEvidence(verified.valid, config.codeIdentities || [], verified.rejected);
@@ -349,5 +361,6 @@ ${adfToText(f.description)}`.slice(0, 20000),
     codeFiles: code.files,
     involvement,
     warnings,
+    unchecked,
   };
 }

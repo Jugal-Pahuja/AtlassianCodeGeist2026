@@ -12,7 +12,10 @@ export function createKvs() {
   const kvs = {
     store,
     async get(key) { return clone(store.get(key)); },
-    async set(key, value) { store.set(key, clone(value)); },
+    async set(key, value, options) {
+      if (options?.keyPolicy === 'FAIL_IF_EXISTS' && store.has(key)) throw new Error(`Key ${key} already exists`);
+      store.set(key, clone(value));
+    },
     async delete(key) { store.delete(key); },
     // Encrypted secret storage (kvs.setSecret / getSecret) — kept separately.
     secrets: new Map(),
@@ -223,7 +226,7 @@ export function createSite() {
         const body = JSON.parse(opts.body);
         site.confluencePages[m[1]] = { ...page, ...body, version: body.version.number };
       }
-      return json(200, { id: m[1], version: { number: site.confluencePages[m[1]].version }, _links: { base: 'https://bank.atlassian.net/wiki', webui: `/spaces/AUD/pages/${m[1]}` } });
+      return json(200, { id: m[1], title: site.confluencePages[m[1]].title, version: { number: site.confluencePages[m[1]].version }, body: { storage: { value: site.confluencePages[m[1]].body?.value || '' } }, _links: { base: 'https://bank.atlassian.net/wiki', webui: `/spaces/AUD/pages/${m[1]}` } });
     }
     if ((m = p.match(/^\/wiki\/rest\/api\/content\/(\d+)\/child\/attachment$/))) {
       const file = opts.body.get('file');

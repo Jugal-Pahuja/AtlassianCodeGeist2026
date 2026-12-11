@@ -18,7 +18,7 @@ import { getConfig } from './lib/config.js';
 import { involvedPeople } from './lib/sod.js';
 import {
   getReceiptsForIssue, verifyReceiptList, getReceipt, loadAllReceipts, verifyChain,
-  computeReceiptHash, GENESIS, demoTamper, demoRestore, isReleaseReceipt,
+  computeReceiptHash, GENESIS, demoTamper, demoRestore, isReleaseReceipt, appendReceipt,
 } from './lib/receipts.js';
 import { HARD_LOCKS } from './lib/locks.js';
 import { leadTimeStats, templateLabel } from './lib/autopilot.js';
@@ -27,6 +27,9 @@ import { parseRequests, answerRequests, buildRequestPack, requestPageBody } from
 import { getIntakeSecret, setIntakeSecret, logSecretRotation, getSecretLog, PROVIDERS, ATTESTATION_PROPERTY } from './lib/code.js';
 import { randomBytes } from 'node:crypto';
 import { buildHome, getCheckRuns } from './lib/setup.js';
+import { runSelfTest } from './lib/selftest.js';
+import { publishAnchor, checkAnchor } from './lib/anchor.js';
+import { CONTROLS, FRAMEWORK_NOTE } from './lib/controls.js';
 import { asApp as appApi, route as forgeRoute } from '@forge/api';
 import {
   reviewFingerprint, textDiff, summarizeReview, getReviewRecord, recordReviewActivity, saveReviewNote, REVIEW_SECTIONS,
@@ -358,6 +361,12 @@ async function rememberAdmin(accountId) {
 
 resolver.define('getAdmin', async ({ context }) => {
   await assertJiraAdmin();
+  let anchorStatus = null;
+  try {
+    anchorStatus = await checkAnchor();
+  } catch (error) {
+    anchorStatus = { ok: false, reason: `Could not check the anchor (${error.message}).` };
+  }
   const knownAdmins = await rememberAdmin(context.accountId);
   const config = await getConfig();
   const receipts = await loadAllReceipts();
@@ -405,8 +414,17 @@ resolver.define('getAdmin', async ({ context }) => {
         .map((r) => ({ seq: r.seq, issueKey: r.issueKey, at: r.approvedAt, by: r.approverId, to: r.transition?.to || null })),
     },
     auditorPage: await kvs.get('auditor-page'),
+    // Control self-test: the latest run (a SELF_TEST record in the chain).
+    lastSelfTest: (() => {
+      const r = receipts.filter((x) => x.kind === 'SELF_TEST').at(-1);
+      return r ? { seq: r.seq, at: r.approvedAt, by: r.approverId, passed: r.selfTest?.passed, total: r.selfTest?.total, results: r.selfTest?.results || [] } : null;
+    })(),
+    controls: { list: CONTROLS, note: FRAMEWORK_NOTE },
+    // Chain anchor in Confluence (independent witness), checked on every load.
+    anchor: anchorStatus,
     // Admin Home: headline numbers, setup checklist, recent activity, alerts.
     home: buildHome({
+      anchor: anchorStatus,
       receipts,
       blocks: (await kvs.get('block-log')) || [],
       breakGlass: await getBreakGlassLog(),
@@ -421,6 +439,36 @@ resolver.define('getAdmin', async ({ context }) => {
     reviewObservations: receipts.filter((r) => (r.reviewObservations || []).length).slice(-30).reverse()
       .flatMap((r) => r.reviewObservations.map((o) => ({ seq: r.seq, issueKey: r.issueKey, risk: r.risk?.level || null, at: r.approvedAt, ...o }))),
   };
+});
+
+/**
+ * Control self-test: run every attack scenario against VaultGate's real
+ * decision rules (made-up data only, nothing real is read or changed) and
+ * record the run in the receipt chain as dated proof.
+ */
+resolver.define('runSelfTest', async ({ context }) => {
+  await assertJiraAdmin();
+  const result = runSelfTest();
+  const receipt = await appendReceipt({
+    version: 1,
+    kind: 'SELF_TEST',
+    issueKey: 'VAULTGATE-SELFTEST',
+    summary: `Control self-test: ${result.passed} of ${result.total} passed`,
+    approverId: context.accountId,
+    ownerId: null,
+    approvedAt: new Date().toISOString(),
+    signoffs: [],
+    evidence: { involved: [], pages: [], issues: [] },
+    warnings: [],
+    selfTest: { passed: result.passed, total: result.total, results: result.results.map(({ id, control, title, outcome, pass }) => ({ id, control, title, outcome, pass })) },
+  }, { trackApproval: false });
+  return { ...result, receipt: receipt.seq, at: receipt.approvedAt };
+});
+
+/** Anchor the receipt chain head in Confluence now (also done weekly). */
+resolver.define('anchorNow', async () => {
+  await assertJiraAdmin();
+  return publishAnchor((await getConfig()).auditSpaceKey);
 });
 
 /** Confluence spaces for the Audit Room picker (admin settings). */

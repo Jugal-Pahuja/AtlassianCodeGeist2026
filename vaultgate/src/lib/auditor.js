@@ -34,6 +34,7 @@
 import { periodRange } from './audit.js';
 import { verifyReceiptList } from './receipts.js';
 import { sha256, stableStringify } from './util.js';
+import { CONTROLS, FRAMEWORK_NOTE } from './controls.js';
 
 export const MAX_ROWS = 200;
 const COLUMNS = ['id', 'keyword', 'period', 'tag', 'project'];
@@ -115,7 +116,7 @@ const lower = (s) => String(s || '').toLowerCase();
 
 /** Does a receipt match one request? Pure. */
 export function matchesRequest(r, req) {
-  if (r.kind === 'CONFIG_CHANGE') return false;
+  if (r.kind === 'CONFIG_CHANGE' || r.kind === 'SELF_TEST') return false;
   if (req.project && r.projectKey !== req.project) return false;
   if (req.period) {
     const range = periodRange(req.period);
@@ -150,13 +151,13 @@ export function receiptControls(r, { brokenFrom, breakGlassLog, states }) {
   const state = states[r.issueKey];
   const laterState = state && state.receiptSeq === r.seq ? state.state : null;
   return [
-    { id: 'chain', ok: brokenFrom === null || r.seq < brokenFrom, text: brokenFrom === null || r.seq < brokenFrom ? 'Receipt intact' : 'Receipt chain broken at or before this receipt' },
-    { id: 'noBypass', ok: r.kind !== 'BYPASS', text: r.kind === 'BYPASS' ? 'Approved WITHOUT the VaultGate check' : 'Went through the VaultGate check' },
-    { id: 'independent', ok: r.kind === 'BYPASS' ? false : conflicted.length === 0, text: conflicted.length ? `${conflicted.length} approver(s) also worked on it` : 'Approvers independent of the work' },
-    { id: 'overrideReviewed', ok: r.kind !== 'BREAK_GLASS' || Boolean(override?.reviewedAt), text: r.kind !== 'BREAK_GLASS' ? 'No emergency override' : override?.reviewedAt ? 'Emergency override reviewed' : 'Emergency override NOT reviewed' },
-    { id: 'unchanged', ok: !['DRIFT', 'MISMATCH'].includes(laterState), text: laterState === 'DRIFT' ? 'Changed after approval' : laterState === 'MISMATCH' ? 'Shipped code differs from approved code' : 'Not changed after approval' },
-    { id: 'codeReview', ok: !(r.evidence?.code?.findings || []).length, text: (r.evidence?.code?.findings || []).length ? `Code review not independent: ${r.evidence.code.findings.map((f) => f.text).join(' ')}` : 'No code-review problem recorded' },
-    { id: 'enforced', ok: !r.watchOnlyBlock, text: r.watchOnlyBlock ? `Watch-only: would have been blocked (${r.watchOnlyBlock.reason})` : 'Rules enforced' },
+    { id: 'chain', control: 'VG-LOG-1', ok: brokenFrom === null || r.seq < brokenFrom, text: brokenFrom === null || r.seq < brokenFrom ? 'Receipt intact' : 'Receipt chain broken at or before this receipt' },
+    { id: 'noBypass', control: 'VG-LOG-2', ok: r.kind !== 'BYPASS', text: r.kind === 'BYPASS' ? 'Approved WITHOUT the VaultGate check' : 'Went through the VaultGate check' },
+    { id: 'independent', control: 'VG-SOD-1', ok: r.kind === 'BYPASS' ? false : conflicted.length === 0, text: conflicted.length ? `${conflicted.length} approver(s) also worked on it` : 'Approvers independent of the work' },
+    { id: 'overrideReviewed', control: 'VG-EMERG-1', ok: r.kind !== 'BREAK_GLASS' || Boolean(override?.reviewedAt), text: r.kind !== 'BREAK_GLASS' ? 'No emergency override' : override?.reviewedAt ? 'Emergency override reviewed' : 'Emergency override NOT reviewed' },
+    { id: 'unchanged', control: 'VG-DRIFT-1', ok: !['DRIFT', 'MISMATCH'].includes(laterState), text: laterState === 'DRIFT' ? 'Changed after approval' : laterState === 'MISMATCH' ? 'Shipped code differs from approved code' : 'Not changed after approval' },
+    { id: 'codeReview', control: 'VG-CODE-1', ok: !(r.evidence?.code?.findings || []).length, text: (r.evidence?.code?.findings || []).length ? `Code review not independent: ${r.evidence.code.findings.map((f) => f.text).join(' ')}` : 'No code-review problem recorded' },
+    { id: 'enforced', control: 'VG-SOD-1', ok: !r.watchOnlyBlock, text: r.watchOnlyBlock ? `Watch-only: would have been blocked (${r.watchOnlyBlock.reason})` : 'Rules enforced' },
   ];
 }
 
@@ -165,8 +166,11 @@ export function receiptControls(r, { brokenFrom, breakGlassLog, states }) {
  * Status per request:
  *   INVALID    the row itself could not be understood
  *   GAP        no receipt matched: VaultGate has NO evidence for it
- *   EXCEPTION  evidence found, but at least one control failed
- *   OK         evidence found and every control passed on every receipt
+ *   EXCEPTION    evidence found, but at least one control failed
+ *   NOT_CHECKED  evidence found and no control failed, but part of a release
+ *                could not be read when it was approved, so it was not
+ *                fully checked (different from "clean")
+ *   OK           evidence found and every control passed on every receipt
  */
 export function answerRequests(requests, allReceipts, { breakGlassLog = [], states = {} } = {}) {
   const chain = verifyReceiptList(allReceipts);
@@ -186,7 +190,14 @@ export function answerRequests(requests, allReceipts, { breakGlassLog = [], stat
         approvedAt: r.approvedAt,
         approvers: r.signoffs || [r.approverId],
         fingerprint: r.hash,
-        failed: controls.filter((c) => !c.ok).map((c) => c.text),
+        // Failed controls, with their control id (e.g. "VG-SOD-1: ...").
+        failed: controls.filter((c) => !c.ok).map((c) => `${c.control}: ${c.text}`),
+        failedControls: [...new Set(controls.filter((c) => !c.ok).map((c) => c.control))],
+        // Parts of the release that could not be read when it was approved.
+        notChecked: [
+          ...(r.evidence?.unchecked || []).map((u) => `${u.kind} ${u.ref}: ${u.reason}`),
+          ...(r.evidence?.pages || []).filter((pg) => pg.ok === false && !(r.evidence?.unchecked || []).some((u) => u.kind === 'page' && String(u.ref) === String(pg.id))).map((pg) => `page ${pg.id}: could not be read`),
+        ],
         // Review Room observations: shown to the auditor, but they do not
         // turn the answer into an exception on their own.
         observations: (r.reviewObservations || []).map((o) => o.text),
@@ -194,18 +205,21 @@ export function answerRequests(requests, allReceipts, { breakGlassLog = [], stat
       };
     });
     const exceptions = rows.filter((x) => x.failed.length);
+    const partial = rows.filter((x) => !x.failed.length && x.notChecked.length);
     const observed = rows.filter((x) => x.observations.length).length;
     const obsNote = observed ? ` ${observed} release(s) have review observations.` : '';
-    return {
-      ...req,
-      status: exceptions.length ? 'EXCEPTION' : 'OK',
-      receipts: rows,
-      note: (exceptions.length
-        ? `${exceptions.length} of ${rows.length} release(s) failed a control.`
-        : `${rows.length} release(s) found; every control passed.`) + obsNote,
-    };
+    let status = 'OK';
+    let note = `${rows.length} release(s) found; every control passed.`;
+    if (exceptions.length) {
+      status = 'EXCEPTION';
+      note = `${exceptions.length} of ${rows.length} release(s) failed a control.`;
+    } else if (partial.length) {
+      status = 'NOT_CHECKED';
+      note = `${partial.length} of ${rows.length} release(s) could not be fully checked (part of the release was unreadable when it was approved). Not the same as clean.`;
+    }
+    return { ...req, status, receipts: rows, note: note + obsNote };
   });
-  const totals = { OK: 0, EXCEPTION: 0, GAP: 0, INVALID: 0 };
+  const totals = { OK: 0, EXCEPTION: 0, NOT_CHECKED: 0, GAP: 0, INVALID: 0 };
   for (const a of answers) totals[a.status] += 1;
   return { answers, chain, totals };
 }
@@ -236,7 +250,11 @@ export function buildRequestPack(name, result, allReceipts, generatedAt = new Da
 /* ---------------------------- Confluence page ---------------------------- */
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const STATUS_COLOUR = { OK: 'Green', EXCEPTION: 'Red', GAP: 'Yellow', INVALID: 'Grey' };
+const STATUS_COLOUR = { OK: 'Green', EXCEPTION: 'Red', NOT_CHECKED: 'Yellow', GAP: 'Yellow', INVALID: 'Grey' };
+
+// The controls every answer is tested against, for the response page.
+const TESTED = ['VG-SOD-1', 'VG-CODE-1', 'VG-DRIFT-1', 'VG-EMERG-1', 'VG-LOG-1', 'VG-LOG-2'];
+const CONTROL_ROWS_FOR = (esc2) => TESTED.map((id) => `<tr><td>${esc2(id)} ${esc2(CONTROLS[id].name)}</td><td>${esc2(CONTROLS[id].what)}</td><td>${esc2(CONTROLS[id].refs.join('; '))}</td></tr>`).join('');
 
 /** Confluence storage-format body for the response page. Pure. */
 export function requestPageBody(name, result, packFingerprint) {
@@ -248,8 +266,10 @@ export function requestPageBody(name, result, packFingerprint) {
   const t = result.totals;
   return [
     `<p><strong>${esc(name)}</strong>. Answered by VaultGate from the tamper-proof receipt chain using fixed rules (no AI).</p>`,
-    `<p>${t.OK} OK · ${t.EXCEPTION} exception(s) · ${t.GAP} gap(s) · ${t.INVALID} invalid row(s). Receipt chain: ${result.chain.ok ? 'intact' : `BROKEN at #${esc(result.chain.brokenAt)}`}.</p>`,
+    `<p>${t.OK} OK · ${t.EXCEPTION} exception(s) · ${t.NOT_CHECKED} not fully checked · ${t.GAP} gap(s) · ${t.INVALID} invalid row(s). Receipt chain: ${result.chain.ok ? 'intact' : `BROKEN at #${esc(result.chain.brokenAt)}`}.</p>`,
     `<p>Pack fingerprint: <code>${esc(packFingerprint)}</code>. The attached JSON can be verified offline.</p>`,
     `<table><tbody><tr><th>Request</th><th>Status</th><th>Asked for</th><th>Evidence (receipts)</th><th>Finding</th></tr>${rows}</tbody></table>`,
+    `<h3>Controls tested</h3><table><tbody><tr><th>Control</th><th>What it checks</th><th>Related frameworks</th></tr>${CONTROL_ROWS_FOR(esc)}</tbody></table>`,
+    `<p><em>${esc(FRAMEWORK_NOTE)}</em></p>`,
   ].join('');
 }

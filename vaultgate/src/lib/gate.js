@@ -12,6 +12,7 @@
  *   1. Break-glass token for this person   -> allowed (TEMPORARY, F7)
  *   2. Freeze window                        -> blocked, queued (F13)
  *   3. SoD involvement + contractor guard   -> blocked (F1, F14)
+ *   3a. Part of the chain could not be read (NOT CHECKED) -> blocked (setting)
  *   3b. Code review not independent, or required code evidence missing -> blocked
  *   4. Pre-check required items             -> blocked (F10)
  *   5. Sign-off quorum for the risk level   -> sign-off recorded, wait for more (F12)
@@ -142,6 +143,19 @@ export function decide(a, approverId, config, now = new Date(), { approverIsAgen
       allowed: false, kind: 'NORMAL', reason: 'SOD', sod,
       // Short, scannable text: Jira's error flag collapses line breaks.
       message: sodMessage(sod.violations),
+    };
+  }
+
+  // NOT CHECKED: if part of the chain could not be read, VaultGate cannot
+  // prove the approver is independent of it. On by default (zero tolerance);
+  // a bank can switch it to "warn only" (two-admin rule).
+  const unreadable = a.evidence.unchecked || [];
+  if (unreadable.length && config.blockOnUnreadable !== false) {
+    const what = { page: 'Confluence page', issue: 'ticket', code: 'code evidence on' };
+    const lines = unreadable.slice(0, 3).map((u) => `${what[u.kind] || u.kind} ${u.ref}: ${u.reason}`).join('; ');
+    return {
+      allowed: false, kind: 'NORMAL', reason: 'UNCHECKED', sod,
+      message: `VaultGate could not read part of this release, so it cannot prove you are independent of it. Not checked: ${lines}. Next: give VaultGate access or remove the link, then try again.`,
     };
   }
 

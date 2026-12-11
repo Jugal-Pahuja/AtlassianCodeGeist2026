@@ -43,6 +43,8 @@ function buildReceipt(pending, event, config = {}) {
       issues: ev.issues.map((i) => ({ key: i.key, hop: i.hop, relation: i.relation })),
       code: ev.code,
       involved: unique(ev.involvement.map((i) => i.accountId)),
+      // Parts that could not be read when it was approved (warn-only mode).
+      unchecked: ev.unchecked || [],
     },
     warnings: pending.warnings || [],
     // Part B facts, frozen into the fingerprint:

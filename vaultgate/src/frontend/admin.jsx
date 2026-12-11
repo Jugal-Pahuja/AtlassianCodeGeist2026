@@ -49,7 +49,7 @@ const PEOPLE_FIELDS = [
 ];
 
 // Status lozenges for the Auditor Autopilot and the Change Autopilot lanes.
-const ANSWER_LOOK = { OK: 'success', EXCEPTION: 'removed', GAP: 'moved', INVALID: 'default' };
+const ANSWER_LOOK = { OK: 'success', EXCEPTION: 'removed', NOT_CHECKED: 'moved', GAP: 'moved', INVALID: 'default' };
 const LANE_LOOK = { STANDARD: 'success', NORMAL: 'inprogress', EMERGENCY: 'removed' };
 // Example attestation a CI pipeline sends (shown on the Code evidence tab).
 const SAMPLE_ATTESTATION = JSON.stringify({
@@ -161,6 +161,9 @@ const Admin = () => {
   const [auditTab, setAuditTab] = useState('room');
   const [settingsTab, setSettingsTab] = useState('rules');
   const [showGuide, setShowGuide] = useState(false);
+  // Control self-test and chain anchor.
+  const [selfTest, setSelfTest] = useState(null);
+  const [anchorResult, setAnchorResult] = useState(null);
   // Confluence spaces for the Audit Room picker.
   const [spaces, setSpaces] = useState(null);
 
@@ -606,6 +609,7 @@ const Admin = () => {
                 <Inline space="space.100" alignBlock="center" shouldWrap>
                   <Lozenge appearance="success">{`${auditAnswer.totals.OK} OK`}</Lozenge>
                   <Lozenge appearance="removed">{`${auditAnswer.totals.EXCEPTION} exception`}</Lozenge>
+                  <Lozenge appearance="moved">{`${auditAnswer.totals.NOT_CHECKED || 0} not fully checked`}</Lozenge>
                   <Lozenge appearance="moved">{`${auditAnswer.totals.GAP} gap`}</Lozenge>
                   <Lozenge appearance="default">{`${auditAnswer.totals.INVALID} invalid`}</Lozenge>
                   <Text size="small">{auditAnswer.chain.ok ? 'Receipt chain intact.' : `Receipt chain BROKEN at #${auditAnswer.chain.brokenAt}.`}</Text>
@@ -981,6 +985,21 @@ const Admin = () => {
         />
       </Card>
 
+      <Card title="Find tickets" description="Searches every project with Jira's own search (JQL).">
+        <Inline space="space.100" shouldWrap>
+          {[
+            ['Changed after approval', 'vaultgateState = "DRIFT"'],
+            ['Sent back for re-approval', 'vaultgateState = "REOPENED"'],
+            ['Approved without VaultGate', 'vaultgateState = "BYPASSED"'],
+            ['Shipped code ≠ approved', 'vaultgateState = "MISMATCH"'],
+            ['Emergency approvals', 'vaultgateState = "TEMPORARY"'],
+            ['Cleared to ship', 'vaultgateState = "CLEARED"'],
+          ].map(([label, jql]) => (
+            <Button key={label} onClick={() => router.navigate(`/issues/?jql=${encodeURIComponent(`${jql} ORDER BY updated DESC`)}`)}>{label}</Button>
+          ))}
+        </Inline>
+      </Card>
+
       <Card title="Recent activity">
         <RowList
           items={home.recent.map((r, i) => ({ ...r, key: `${r.at}-${i}` }))}
@@ -1035,6 +1054,7 @@ const Admin = () => {
             <Field id="depth" label="Steps back to check (1–3)" type="number" value={form.depth} onChange={num('depth')} help="2 = also the parent epic, linked tickets and their docs." />
             <Field id="expiryDays" label="Approval expires after (days)" type="number" value={form.expiryDays} onChange={num('expiryDays')} />
           </Inline>
+          <Switch id="blockOnUnreadable" title="Block approval when part of the release can't be read" detail="If a linked spec, ticket or the code evidence can't be read, VaultGate can't prove the approver is independent of it. Off = warn only (audit answers then say NOT CHECKED)." checked={form.blockOnUnreadable !== false} onChange={() => setForm({ ...form, blockOnUnreadable: form.blockOnUnreadable === false })} />
           <Switch id="reopenOnDrift" title="Send changed releases back for re-approval" detail="If an approved ticket or its linked spec changes, move the ticket back to where it was before approval." checked={form.reopenOnDrift} onChange={flip('reopenOnDrift')} />
         </Card>
         <Card title="Readiness, risk and sign-offs">
@@ -1279,7 +1299,60 @@ const Admin = () => {
     { id: 'audit', label: 'Audit' },
     { id: 'settings', label: 'Settings' },
   ];
-  const APPROVAL_TABS = [{ id: 'chain', label: 'Receipt chain' }, { id: 'patterns', label: 'Patterns' }, { id: 'board', label: 'Risk board' }];
+  const APPROVAL_TABS = [{ id: 'chain', label: 'Receipt chain' }, { id: 'selftest', label: 'Control self-test' }, { id: 'patterns', label: 'Patterns' }, { id: 'board', label: 'Risk board' }];
+
+  /* Chain anchor: an independent copy of the chain head in Confluence. */
+  const anchorView = (
+    <Card
+      title="Confluence anchor"
+      extra={data.anchor ? <Lozenge appearance={data.anchor.ok ? 'success' : 'removed'} isBold>{data.anchor.ok ? 'Matches' : 'Mismatch'}</Lozenge> : <Lozenge>Not anchored yet</Lozenge>}
+      description="VaultGate writes the head of the receipt chain to a Confluence page every week. Confluence keeps every version, so even someone with access to VaultGate's own storage could not rebuild the chain without it showing here."
+    >
+      {data.anchor && <Text>{data.anchor.ok ? `Receipt #${data.anchor.seq} matches the Confluence anchor (${when(data.anchor.at)}).` : data.anchor.reason}</Text>}
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <LoadingButton isLoading={busy === 'anchor'} isDisabled={!data.config.auditSpaceKey}
+          onClick={() => run('anchor', async () => { setAnchorResult(await invoke('anchorNow')); load(); })}>Anchor now</LoadingButton>
+        {data.anchor?.url && <Link href={data.anchor.url} openNewTab>Open the anchor page</Link>}
+        {!data.config.auditSpaceKey && <Subtle size="small">Set the Audit Room space in Settings first.</Subtle>}
+      </Inline>
+      {anchorResult && !anchorResult.ok && <SectionMessage appearance="error"><Text>{anchorResult.error}</Text></SectionMessage>}
+    </Card>
+  );
+
+  /* Control self-test: attack scenarios run against the real rules. */
+  const lastRun = selfTest || (data.lastSelfTest ? { ...data.lastSelfTest, fromHistory: true } : null);
+  const selfTestView = (
+    <Stack space="space.200">
+      <Card
+        title="Control self-test"
+        description="Runs VaultGate's real decision rules against built-in attack attempts, using made-up data only. Nothing real is read or changed. Every attack must be blocked, and the control case must be allowed. Each run is recorded in the receipt chain as dated proof."
+        extra={lastRun ? <Lozenge appearance={lastRun.passed === lastRun.total ? 'success' : 'removed'} isBold>{`${lastRun.passed} of ${lastRun.total} passed`}</Lozenge> : undefined}
+      >
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          <LoadingButton appearance="primary" isLoading={busy === 'selftest'} onClick={() => run('selftest', async () => { setSelfTest(await invoke('runSelfTest')); })}>Run self-test</LoadingButton>
+          {lastRun && <Subtle size="small">{`Last run ${when(lastRun.at)} · recorded as #${lastRun.seq || lastRun.receipt}`}</Subtle>}
+        </Inline>
+      </Card>
+      {lastRun && (
+        <Card title="Results">
+          <RowList
+            items={(lastRun.results || []).map((r) => ({ ...r, key: r.id }))}
+            render={(r) => (
+              <Inline space="space.150" alignBlock="center" spread="space-between" shouldWrap>
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <StatusIcon status={r.pass ? 'done' : 'todo'} />
+                  <Code>{r.control}</Code>
+                  <Text>{r.title || r.id}</Text>
+                </Inline>
+                <Lozenge appearance={r.pass ? (r.outcome === 'ALLOWED' ? 'inprogress' : 'success') : 'removed'} isBold>{r.pass ? (r.outcome === 'BLOCKED' ? 'Blocked' : 'Allowed (expected)') : `Unexpected: ${r.outcome}`}</Lozenge>
+              </Inline>
+            )}
+          />
+          <Subtle size="small">{data.controls?.note}</Subtle>
+        </Card>
+      )}
+    </Stack>
+  );
   const CHANGE_TABS = [{ id: 'autopilot', label: 'Change Autopilot' }, { id: 'replay', label: 'Replay scan' }, { id: 'radar', label: 'Rule change radar' }];
   const AUDIT_TABS = [{ id: 'room', label: 'Audit Room' }, { id: 'auditor', label: 'Auditor Autopilot' }, { id: 'sample', label: 'Auditor sample' }];
 
@@ -1328,7 +1401,9 @@ const Admin = () => {
       {area === 'approvals' && (
         <Stack space="space.200">
           <SubTabs tabs={APPROVAL_TABS} active={approvalsTab} onSelect={setApprovalsTab} />
+          {approvalsTab === 'chain' && anchorView}
           {approvalsTab === 'chain' && receiptChainView}
+          {approvalsTab === 'selftest' && selfTestView}
           {approvalsTab === 'patterns' && patternsView}
           {approvalsTab === 'board' && boardView}
         </Stack>

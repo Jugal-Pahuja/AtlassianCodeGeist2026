@@ -341,7 +341,7 @@ test('Auditor: OK only with evidence and every control passing; no evidence is a
   assert.deepEqual(answers[0].receipts.map((r) => r.seq), [1]);
   assert.equal(answers[1].status, 'GAP');
   assert.equal(answers[2].status, 'GAP');
-  assert.deepEqual(totals, { OK: 1, EXCEPTION: 0, GAP: 2, INVALID: 0 });
+  assert.deepEqual(totals, { OK: 1, EXCEPTION: 0, NOT_CHECKED: 0, GAP: 2, INVALID: 0 });
 });
 
 test('Auditor: self-approval, bypass, unreviewed override, drift and watch-only are EXCEPTIONS', () => {

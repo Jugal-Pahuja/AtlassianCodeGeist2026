@@ -34,6 +34,7 @@ import ForgeReconciler, {
   ProgressBar, ButtonGroup, Checkbox, Tag, TagGroup,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { controlFor, FRAMEWORK_NOTE } from '../lib/controls.js';
 
 /* =============================== styles =============================== */
 /*
@@ -174,6 +175,7 @@ const BLOCK_LOOK = {
   CAB: { tone: 'info', title: 'Waiting for a CAB member' },
   CODE: { tone: 'danger', title: 'Code evidence problem' },
   REVIEW: { tone: 'info', title: 'Open the Review room first' },
+  UNCHECKED: { tone: 'warning', title: "Part of this release couldn't be checked" },
 };
 
 // Icon and colour for the status card, per tone.
@@ -197,6 +199,17 @@ const lowerFirst = (s) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : s);
 
 /** Grey secondary text. */
 const Subtle = ({ children, size = 'medium' }) => <Text size={size} color="color.text.subtle">{children}</Text>;
+
+/**
+ * Control id badge (e.g. VG-SOD-1). Hovering shows what the control checks
+ * and the international frameworks it helps evidence (guidance only).
+ */
+const ControlBadge = ({ code }) => {
+  const c = controlFor(code);
+  if (!c) return null;
+  const tip = `${c.id} ${c.name}. ${c.what}${c.refs.length ? ` Related: ${c.refs.join('; ')}.` : ''} ${FRAMEWORK_NOTE}`;
+  return <Tooltip content={tip}><Code>{c.id}</Code></Tooltip>;
+};
 
 /** Heading used at the top of each card. */
 const CardTitle = ({ children, extra }) => (
@@ -581,7 +594,8 @@ const Panel = () => {
   const showFindApprover = !receipt && !viewerDecision.allowed && approverList.length > 0;
 
   // 2. Chain map tones.
-  const docsTone = pageDrift.length ? 'bad' : !approved && viewerTouchedPage ? 'bad' : okPages.length ? 'ok' : 'neutral';
+  const unreadablePages = (evidence.pages || []).filter((p) => p.ok === false);
+  const docsTone = pageDrift.length ? 'bad' : !approved && viewerTouchedPage ? 'bad' : unreadablePages.length ? 'warn' : okPages.length ? 'ok' : 'neutral';
   const ticketTone = ticketDrift ? 'bad' : !approved && viewerTouchedTicket ? 'bad' : 'ok';
   // Code: from signed attestations (who wrote it, who reviewed it).
   const code = evidence.code || {};
@@ -603,7 +617,7 @@ const Panel = () => {
     glyph: 'page',
     title: 'Spec docs',
     detail: okPages.length ? okPages.slice(0, 2).map((p) => `${p.title} (v${p.version})`).join(', ') : 'No Confluence spec linked',
-    status: pageDrift.length ? 'Edited after approval' : viewerTouchedPage && !approved ? 'You edited a doc' : okPages.length ? `${plural(okPages.length, 'doc')} checked` : 'Not linked',
+    status: pageDrift.length ? 'Edited after approval' : viewerTouchedPage && !approved ? 'You edited a doc' : unreadablePages.length ? `${plural(unreadablePages.length, 'doc')} not checked` : okPages.length ? `${plural(okPages.length, 'doc')} checked` : 'Not linked',
     tone: docsTone,
   };
   const codeStep = {
@@ -976,7 +990,10 @@ const Panel = () => {
                       <Icon glyph={v.refType === 'page' ? 'page' : 'issue'} label="" size="small" color="color.icon.danger" />
                       <Text>{v.detail}</Text>
                     </Inline>
-                    <Lozenge appearance={v.hop > 0 ? 'moved' : 'removed'}>{v.hop > 0 ? (v.hopName || `${v.hop} steps back`) : 'Direct'}</Lozenge>
+                    <Inline space="space.075" alignBlock="center">
+                      <ControlBadge code={v.rule} />
+                      <Lozenge appearance={v.hop > 0 ? 'moved' : 'removed'}>{v.hop > 0 ? (v.hopName || `${v.hop} steps back`) : 'Direct'}</Lozenge>
+                    </Inline>
                   </Inline>
                 )}
               />
@@ -1178,6 +1195,7 @@ const Panel = () => {
           {(code.findings || []).map((f, i) => (
             <Inline key={`f${i}`} space="space.100" alignBlock="center">
               <Icon glyph="cross-circle" label="" size="small" color="color.icon.danger" />
+              <ControlBadge code={f.rule} />
               <Text color="color.text.danger">{f.text}</Text>
             </Inline>
           ))}
@@ -1301,6 +1319,7 @@ const Panel = () => {
             </ButtonGroup>
           </Inline>
           <Inline space="space.075" alignBlock="center" shouldWrap>
+            {!receipt && !viewerDecision.allowed && <ControlBadge code={viewerDecision.reason} />}
             {risk && <Lozenge appearance={RISK_LOOK[risk.level]}>{`Risk ${risk.level}`}</Lozenge>}
             {data.fastLane && !receipt && <Lozenge appearance="success">Fast lane</Lozenge>}
             {data.freeze && <Lozenge appearance="removed">{`Freeze: ${data.freeze.name}`}</Lozenge>}

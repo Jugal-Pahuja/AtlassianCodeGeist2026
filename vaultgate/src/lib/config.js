@@ -150,6 +150,10 @@ export const DEFAULT_CONFIG = {
   // records what was reviewed. When on, the Review Room must have been
   // opened for the CURRENT version of the work before approving.
   requireReviewRoom: false,
+
+  // NOT CHECKED: when part of the chain (a linked spec, ticket or the code
+  // evidence) cannot be read, block the approval. On by default.
+  blockOnUnreadable: true,
   // A review shorter than this (seconds) is noted as an observation for
   // auditors. Never a block. 0 = no observation for that risk level.
   reviewQuickSeconds: { LOW: 0, MEDIUM: 20, HIGH: 60, CRITICAL: 120 },
@@ -265,6 +269,7 @@ export function normalizeConfig(input, current) {
   // Review Room.
   Object.assign(next, {
     requireReviewRoom: bool('requireReviewRoom'),
+    blockOnUnreadable: bool('blockOnUnreadable'),
     reviewQuickSeconds: isObj(input.reviewQuickSeconds)
       ? Object.fromEntries(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((l) => [l, clampInt(input.reviewQuickSeconds[l], 0, 3600, current.reviewQuickSeconds?.[l] ?? 0)]))
       : current.reviewQuickSeconds,
