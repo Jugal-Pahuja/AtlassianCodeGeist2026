@@ -1,12 +1,12 @@
 # VaultGate: manual test checklist for the new work
 
-This list covers everything added on **6–7 Dec 2026** (commit after `a8772fa "UI enhancement"`).
+This list covers everything added from **6 to 11 Dec 2026** (commits `bfb7195`, `11bc490` and `ddf6d1b`).
 Tick each box as you go. If something fails, note **what you did, what you expected, what you saw**, and take a screenshot.
 
-Automated tests already pass (`cd vaultgate && npm test` → **122 passing**). This checklist is about checking it on the **real Jira site**.
+Automated tests already pass (`cd vaultgate && npm test` → **131 passing**). This checklist is about checking it on the **real Jira site**.
 
 - **Site:** https://one-atlas-zsuy.atlassian.net
-- **Environment:** development (deployed version **4.5.0**)
+- **Environment:** development (deploy the latest `main` first; the deploy output must still say "eligible for the Runs on Atlassian program")
 - **Admin page:** Jira ⚙️ **Settings → Apps →** **VaultGate** (left menu)
 - **Ticket panel:** open any ticket (e.g. **PAY-1**) → the **VaultGate** section
 
@@ -214,6 +214,34 @@ Added after the first checklist. Approvers review as they see fit; VaultGate onl
   - [ ] Open the Review room again → approve → goes through.
   - [ ] Turn strict mode off again when done.
 - [ ] Settings → **Note reviews quicker than (s)** per risk level: an approval faster than that becomes an observation ("Review took 8s for a HIGH risk change"), never a block.
+
+---
+
+## 5c. Send-back for re-approval, spinners and clearer messages (commit `11bc490`)
+
+- [ ] **Refresh spinner:** ticket panel → status card → **Refresh** shows a spinner while it reloads.
+- [ ] **Verify again spinner:** admin → Receipt chain tab → **Verify again** shows a spinner while it re-checks.
+- [ ] **Clearer Jira error:** as the ticket creator, try to approve → Jira's "Transition failed" box shows short sentences: *"VaultGate blocked this approval: you worked on this release. Why: … Next: ask an independent person…"*, not a wall of text.
+- [ ] **Clearer pre-check error:** with "Block approval when a required pre-check item is missing" on, approve a ticket with no rollback plan → *"VaultGate pre-check failed. Missing: Rollback plan. Next: …, then try again."*
+- [ ] **Send-back after a change:** an independent person approves a ticket. Then edit its **description** →
+  - [ ] the ticket is **moved back** to the status it was in before approval
+  - [ ] a comment says it was changed after approval and *"It was moved back to … and needs a fresh independent approval."*
+  - [ ] the panel shows **"Sent back for re-approval"** and offers **Find an approver** again
+  - [ ] the person who edited it **cannot** approve; the previous approver **can** (if they didn't make the change)
+  - [ ] re-approving writes a **new receipt**; the old receipt is still in the chain (Receipt chain tab: chain intact)
+- [ ] Same test, but edit the **linked Confluence spec** instead of the ticket → same send-back.
+- [ ] Settings → turn **off** "Send changed releases back for re-approval" → editing after approval only warns (red "Changed after approval"), the ticket stays where it is.
+- [ ] **Who can approve a settings change:** with "Settings changes need a second Jira admin" on, save a setting → the yellow box lists the admins who can approve (everyone who has opened the VaultGate admin page, except the proposer).
+- [ ] Known open item: settings **switches show no visible name** (the toggle label is only read by screen readers). Note which switches are affected.
+
+## 5d. Fixes from the code audit (commit `ddf6d1b`)
+
+- [ ] **Rovo rule search respects permissions:** with a user who can't see project X, ask the VaultGate Rovo agent *"Which open releases mention card storage?"* → no tickets from project X appear. An admin who can see X does see them.
+- [ ] **Rule-change drafts:** ask the Rovo agent to draft tasks for a project you **can't** access → refused ("You do not have access to Jira project …"). For a project you can access → draft saved.
+- [ ] **No receipt for the wrong move:** this one is hard to set up by hand (it needs a second validator refusing the same transition). It is covered by an automated test; skip unless you have such a workflow.
+- [ ] **Admin people pickers refresh:** change the CAB members (or contractors), get the change approved, then without reloading the page check the pickers show the new people.
+- [ ] **Auditor table with duplicate ids:** paste a CSV with the same id twice → the table shows both rows correctly (second one INVALID "Duplicate id"), nothing jumbled.
+- [ ] **Panel speed:** open the same ticket several times → it should feel the same or faster than before (buddy-ring results are now cached).
 
 ---
 
