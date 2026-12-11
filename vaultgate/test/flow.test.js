@@ -264,10 +264,11 @@ test('F4: spec edited after approval -> drift, one comment, and a readable diff'
   await onPageUpdated(event); // duplicate delivery must not double-comment
   assert.equal(fake.site.comments.length, before + 1);
   const state = await kvs.get('state:PAY-1');
-  assert.equal(state.state, 'DRIFT');
+  // Drift is recorded, then (default setting) the release is sent back for re-approval.
+  assert.equal(state.state, 'REOPENED');
   assert.equal(state.drift[0].approvedVersion, 2);
   assert.equal(state.drift[0].newVersion, 3);
-  assert.equal(fake.site.properties['PAY-1:vaultgate'].state, 'DRIFT');
+  assert.equal(fake.site.properties['PAY-1:vaultgate'].state, 'REOPENED');
 
   const diff = await call('getDiff', { issueKey: 'PAY-1', pageId: '100', fromVersion: 2, toVersion: 3 }, 'rahul');
   assert.deepEqual(diff.lines.filter((l) => l.kind !== 'same').map((l) => `${l.kind}:${l.text}`), ['removed:Retries: 3', 'added:Retries: 10']);
@@ -279,8 +280,40 @@ test('F4: ticket edited after approval -> drift; status/rank changes are ignored
   assert.equal((await kvs.get('state:PAY-1')).state, 'CLEARED');
   await onIssueUpdated({ issue: { key: 'PAY-1', id: '10001', fields: {} }, atlassianId: 'sam', changelog: { id: 'x2', items: [{ field: 'description' }] } });
   const state = await kvs.get('state:PAY-1');
-  assert.equal(state.state, 'DRIFT');
+  assert.equal(state.state, 'REOPENED');
   assert.equal(state.drift[0].type, 'ticket');
+});
+
+test('F4: a changed release is sent back to its previous status and can be re-approved', async () => {
+  await approve('PAY-1', 'rahul');
+  await onIssueUpdated({ issue: { key: 'PAY-1', id: '10001', fields: {} }, atlassianId: 'sam', changelog: { id: 'r1', items: [{ field: 'description' }] } });
+
+  // Moved back to where it was before approval, and no longer the active approval.
+  assert.deepEqual(fake.site.moves.at(-1), { issueKey: 'PAY-1', to: 'Ready for approval' });
+  const state = await kvs.get('state:PAY-1');
+  assert.equal(state.state, 'REOPENED');
+  assert.equal(state.movedTo, 'Ready for approval');
+  assert.equal((await kvs.get('active'))['PAY-1'], undefined);
+  assert.ok(fake.site.comments.some((c) => /moved back to .{0,2}Ready for approval/.test(JSON.stringify(c.body))));
+
+  // The panel treats it as not approved and explains why.
+  const o = await call('getOverview', { issueKey: 'PAY-1' }, 'rahul');
+  assert.equal(o.receipt, null);
+  assert.equal(o.reopened.previousSeq, 1);
+
+  // The previous approver did not make the change, so they may approve again.
+  const v = await approve('PAY-1', 'rahul');
+  assert.equal(v.result, true);
+  assert.equal((await kvs.get('state:PAY-1')).state, 'CLEARED');
+  assert.equal((await kvs.get('active'))['PAY-1'], 2);
+});
+
+test('F4: with "send back" turned off, a changed release only drifts', async () => {
+  await call('saveSettings', { reopenOnDrift: false }, 'admin');
+  await approve('PAY-1', 'rahul');
+  await onIssueUpdated({ issue: { key: 'PAY-1', id: '10001', fields: {} }, atlassianId: 'sam', changelog: { id: 'r2', items: [{ field: 'description' }] } });
+  assert.equal((await kvs.get('state:PAY-1')).state, 'DRIFT');
+  assert.ok(!(fake.site.moves || []).length);
 });
 
 test('F4: daily sweep expires stale approvals and marks shipped ones', async () => {

@@ -10,8 +10,8 @@
  */
 import { getConfig } from './lib/config.js';
 import { appendReceipt, getActive, getReceipt, peekPending, clearPending, deactivate, getGuardedStatuses, getReceiptsForIssue } from './lib/receipts.js';
-import { addDrift, transitionState, setState } from './lib/state.js';
-import { addAppComment, adf } from './lib/jira.js';
+import { addDrift, transitionState, setState, getState } from './lib/state.js';
+import { addAppComment, adf, transitionIssueToStatus } from './lib/jira.js';
 import { unique } from './lib/util.js';
 import { kvs } from '@forge/kvs';
 import { ruleTagsFor } from './lib/packs.js';
@@ -176,6 +176,54 @@ async function detectBypass(event) {
   return true;
 }
 
+/**
+ * F4 re-approval: an approved release was changed, so its approval no longer
+ * covers what will ship. When the admin setting "reopenOnDrift" is on (the
+ * default), move the ticket back to the status it was in just before it was
+ * approved, and retire the old receipt as the "current" approval.
+ *
+ * The old receipt is NOT changed or deleted (that would break the chain); it
+ * simply stops being the active approval. Anyone independent can then approve
+ * again, including the previous approver if they did not make the change
+ * (separation of duties already blocks whoever edited it).
+ *
+ * Returns the status name the ticket was moved to, or null if it stayed put.
+ */
+async function sendBackForReapproval(issueKey, seq, config) {
+  if (config.reopenOnDrift === false) return null;
+  const receipt = await getReceipt(seq);
+  // The approval transition was recorded in the receipt: "from" is where it came from.
+  const backTo = receipt?.transition?.from;
+  if (!backTo) return null;
+  let moved = null;
+  try {
+    moved = await transitionIssueToStatus(issueKey, backTo);
+  } catch (error) {
+    console.warn(`VaultGate: could not move ${issueKey} back to "${backTo}": ${error.message}`);
+  }
+  if (!moved) return null;
+  // The old receipt stops being the active approval for this ticket.
+  await deactivate(issueKey);
+  const current = await getState(issueKey);
+  await setState(issueKey, {
+    ...(current || { drift: [] }),
+    state: 'REOPENED',
+    receiptSeq: seq,
+    movedTo: moved.to,
+    since: new Date().toISOString(),
+    history: [...((current && current.history) || []), { from: current?.state || null, to: 'REOPENED', at: new Date().toISOString(), note: `Moved back to "${moved.to}" for re-approval` }].slice(-50),
+  });
+  return moved.to;
+}
+
+
+/** One sentence for the drift comment: was the ticket sent back or not? */
+function reapprovalNote(movedTo) {
+  return movedTo
+    ? `It was moved back to "${movedTo}" and needs a fresh independent approval.`
+    : 'This release needs re-approval.';
+}
+
 /** Ticket content edited while an approval is active -> drift. */
 async function handleTicketEdit(event, config) {
   const active = await getActive();
@@ -197,8 +245,9 @@ async function handleTicketEdit(event, config) {
     receiptSeq: seq,
   });
   if (isNew) {
+    const movedTo = await sendBackForReapproval(event.issue.key, seq, config);
     await addAppComment(event.issue.key, [
-      adf.paragraph(adf.text('⚠️ '), adf.bold('VaultGate: changed after approval.'), adf.text(' '), ...(event.atlassianId ? [adf.mention(event.atlassianId)] : [adf.text('Someone')]), adf.text(` changed ${changed.join(', ')} after receipt #${seq} was issued. This release needs re-approval.`)),
+      adf.paragraph(adf.text('⚠️ '), adf.bold('VaultGate: changed after approval.'), adf.text(' '), ...(event.atlassianId ? [adf.mention(event.atlassianId)] : [adf.text('Someone')]), adf.text(` changed ${changed.join(', ')} after receipt #${seq} was issued. ${reapprovalNote(movedTo)}`)),
     ]);
   }
 }
@@ -298,11 +347,12 @@ export async function onPageUpdated(event) {
       receiptSeq: seq,
     });
     if (isNew) {
+      const movedTo = await sendBackForReapproval(issueKey, seq, config);
       await addAppComment(issueKey, [
         adf.paragraph(
           adf.text('⚠️ '), adf.bold('VaultGate: spec changed after approval.'), adf.text(' '),
           ...(event.atlassianId ? [adf.mention(event.atlassianId)] : [adf.text('Someone')]),
-          adf.text(` edited "${approvedPage.title}" (approved v${approvedPage.version}, now v${newVersion}). Open the VaultGate panel to see exactly what changed.`),
+          adf.text(` edited "${approvedPage.title}" (approved v${approvedPage.version}, now v${newVersion}). ${reapprovalNote(movedTo)} Open the VaultGate panel to see exactly what changed.`),
         ),
       ]);
     }

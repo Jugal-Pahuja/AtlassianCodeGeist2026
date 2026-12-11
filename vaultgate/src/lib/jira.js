@@ -38,6 +38,28 @@ export async function assertUserCanViewIssue(issueKeyOrId) {
   if (!res.ok) throw new Error('You do not have permission to view this issue.');
 }
 
+/**
+ * Move an issue to the status called `statusName`, using whichever workflow
+ * transition leads there. Runs as the app (it is triggered by an event, not
+ * by a user). Returns the transition used, or null when the workflow has no
+ * transition into that status from where the issue is now.
+ */
+export async function transitionIssueToStatus(issueKeyOrId, statusName) {
+  const listRes = await asApp().requestJira(route`/rest/api/3/issue/${issueKeyOrId}/transitions`);
+  await ensureOk(listRes, `Listing transitions for ${issueKeyOrId}`);
+  const { transitions = [] } = await listRes.json();
+  const wanted = String(statusName || '').toLowerCase();
+  const match = transitions.find((t) => String(t.to?.name || '').toLowerCase() === wanted);
+  if (!match) return null;
+  const res = await asApp().requestJira(route`/rest/api/3/issue/${issueKeyOrId}/transitions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transition: { id: match.id } }),
+  });
+  await ensureOk(res, `Moving ${issueKeyOrId} to "${statusName}"`);
+  return { id: match.id, name: match.name, to: match.to?.name };
+}
+
 /** Full changelog of an issue (all pages). */
 export async function getChangelog(issueKeyOrId) {
   const all = [];

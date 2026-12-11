@@ -132,8 +132,12 @@ const Admin = () => {
   const [codeInfo, setCodeInfo] = useState(null);
   const [newSecret, setNewSecret] = useState(null);
 
+  // True while a reload is in flight, so "Verify again" can show a spinner.
+  const [reloading, setReloading] = useState(false);
+
   const load = () => {
     setError(null);
+    setReloading(true);
     invoke('getAdmin')
       .then((d) => {
         setData(d);
@@ -142,9 +146,11 @@ const Admin = () => {
         setCabScan(d.autopilot?.cabScan || null);
         invoke('codeIntakeInfo').then(setCodeInfo).catch((e) => setCodeInfo({ error: e.message || String(e) }));
       })
-      .catch((e) => setError(e.message || String(e)));
+      .catch((e) => setError(e.message || String(e)))
+      .finally(() => setReloading(false));
   };
-  useEffect(load, []);
+  // Wrapped so the effect returns nothing (React expects nothing or a cleanup function).
+  useEffect(() => { load(); }, []);
 
   const save = async () => {
     setSaving(true);
@@ -329,6 +335,19 @@ const Admin = () => {
               <LoadingButton isLoading={busy === 'reject'} onClick={() => run('reject', async () => { await invoke('rejectSettings', { id: data.proposal.id }); load(); })}>Reject</LoadingButton>
             </Inline>
             {data.proposal.proposedBy === data.viewerId && <HelperMessage>You proposed this change, so a different Jira admin must approve it.</HelperMessage>}
+            {/* Who can approve: every admin VaultGate has seen, except the proposer. */}
+            {(() => {
+              const eligible = (data.knownAdmins || []).filter((id) => id !== data.proposal.proposedBy);
+              return (
+                <Stack space="space.050">
+                  <Text size="small">Can approve this change:</Text>
+                  {eligible.length
+                    ? <Inline space="space.100" shouldWrap>{eligible.map((id) => <User key={id} accountId={id} />)}</Inline>
+                    : <Text size="small">No other admin has opened VaultGate yet.</Text>}
+                  <Text size="small">{"Any other Jira admin can approve too. This list shows admins who have opened VaultGate's admin page; the proposer can never approve their own change."}</Text>
+                </Stack>
+              );
+            })()}
           </Stack>
         </SectionMessage>
       )}
@@ -360,7 +379,7 @@ const Admin = () => {
                 <Text>{v.reason}</Text>
               </SectionMessage>
             )}
-            <Inline space="space.100"><Button onClick={load}>Verify again</Button></Inline>
+            <Inline space="space.100"><LoadingButton isLoading={reloading} onClick={load}>Verify again</LoadingButton></Inline>
             <DynamicTable head={head} rows={receiptRows} rowsPerPage={20} emptyView={<Text>No approvals yet. Add the VaultGate validator to an approval transition to start.</Text>} />
           </Stack>
         </TabPanel>
@@ -957,6 +976,7 @@ const Admin = () => {
               <Label labelFor="ignoredFields">Ticket fields that don't count as "editing the work" (comma separated)</Label>
               <Textfield id="ignoredFields" value={form.ignoredFields} onChange={num('ignoredFields')} />
             </Stack>
+            <Toggle id="reopenOnDrift" label="Send changed releases back for re-approval (moves the ticket out of its approved status when the ticket or linked spec changes after approval)" isChecked={form.reopenOnDrift} onChange={flip('reopenOnDrift')} />
             <Toggle id="demoMode" label="Demo mode (shows tamper buttons on the receipt chain)" isChecked={form.demoMode} onChange={() => setForm({ ...form, demoMode: !form.demoMode })} />
 
             <Heading as="h3" size="small">Readiness, risk and sign-offs</Heading>

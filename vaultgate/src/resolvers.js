@@ -109,9 +109,15 @@ resolver.define('getOverview', async ({ payload, context }) => {
   const issueRecords = await getReceiptsForIssue(issueKey);
   const receipts = issueRecords.filter(isReleaseReceipt);
   const bypassRecord = issueRecords.filter((r) => r.kind === 'BYPASS').at(-1) || null;
-  const latest = receipts[receipts.length - 1] || null;
-  const latestCheck = latest ? await verifySingleReceipt(latest) : null;
   const state = await getState(issueKey);
+  // F4 re-approval: when a release was changed after approval and VaultGate
+  // sent it back (state REOPENED), its last receipt is history, not the
+  // current approval. Treat the ticket as "not approved yet" so the panel
+  // shows who can approve it again and offers "Find an approver".
+  const lastReceipt = receipts[receipts.length - 1] || null;
+  const reopened = state?.state === 'REOPENED' && lastReceipt?.seq === state.receiptSeq;
+  const latest = reopened ? null : lastReceipt;
+  const latestCheck = latest ? await verifySingleReceipt(latest) : null;
 
   // Live drift: compare what's there now against what was approved.
   const liveDrift = [];
@@ -160,6 +166,13 @@ resolver.define('getOverview', async ({ payload, context }) => {
     viewerDecision,
     viewerRing,
     suggestions,
+    // Set when the release was sent back for re-approval after a change.
+    reopened: reopened ? {
+      previousSeq: lastReceipt.seq,
+      movedTo: state.movedTo || null,
+      at: state.since,
+      reason: (state.drift || []).at(-1)?.summary || 'Changed after approval',
+    } : null,
     receipt: latest ? {
       seq: latest.seq,
       hash: latest.hash,
@@ -293,8 +306,25 @@ resolver.define('breakGlass', async ({ payload, context }) => {
 
 /* --------------------------------- Admin --------------------------------- */
 
+/**
+ * F17 helper: remember every Jira admin who opens the VaultGate admin page.
+ *
+ * Jira's REST API has no simple "list all Jira admins" call, so VaultGate
+ * keeps its own list of admins it has seen (each one has just passed
+ * assertJiraAdmin). The pending-settings box uses it to show who can approve
+ * a change. Stored as { [accountId]: lastSeenIso }.
+ */
+async function rememberAdmin(accountId) {
+  if (!accountId) return {};
+  const seen = (await kvs.get('known-admins')) || {};
+  seen[accountId] = new Date().toISOString();
+  await kvs.set('known-admins', seen);
+  return seen;
+}
+
 resolver.define('getAdmin', async ({ context }) => {
   await assertJiraAdmin();
+  const knownAdmins = await rememberAdmin(context.accountId);
   const config = await getConfig();
   const receipts = await loadAllReceipts();
   const verification = verifyReceiptList(receipts);
@@ -324,6 +354,8 @@ resolver.define('getAdmin', async ({ context }) => {
     auditPage: await kvs.get('audit-page'),
     // Part C/D
     proposal: await getProposal(),
+    // Admins VaultGate has seen (most recently active first); the UI removes the proposer.
+    knownAdmins: Object.entries(knownAdmins).sort((a, b) => b[1].localeCompare(a[1])).map(([id]) => id),
     packs: listPacks(config.activePacks),
     replay: await getReplay(),
     radar: { alerts: (await getAlerts()).slice(-20).reverse(), drafts: (await getDrafts()).slice(-20).reverse() },

@@ -20,6 +20,7 @@ const graph = TwgModule.graph || TwgModule.default?.graph;
 const LABELS = {
   CLEARED: 'Cleared',
   DRIFT: 'Changed after approval',
+  REOPENED: 'Changed after approval, sent back for re-approval',
   EXPIRED: 'Approval expired',
   SHIPPED: 'Shipped',
   TEMPORARY: 'Temporary (emergency override, needs review)',

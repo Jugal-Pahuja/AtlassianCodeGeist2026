@@ -82,7 +82,21 @@ export function involvedPeople(evidence) {
  * only show text, so keep it scannable).
  */
 export function blockMessage(decision) {
-  const lines = decision.violations.slice(0, 4).map((v) => `• ${v.detail}`);
-  const more = decision.violations.length > 4 ? `\n• …and ${decision.violations.length - 4} more.` : '';
-  return `VaultGate blocked this approval: the approver can't approve work they were involved in.\n${lines.join('\n')}${more}\nOpen the VaultGate panel on this ticket to find an independent approver.`;
+  return sodMessage(decision.violations);
+}
+
+/**
+ * Builds the separation-of-duties block text.
+ *
+ * Jira's "Transition failed" flag squashes newlines into one small scrolling
+ * paragraph, so bullet lists turn into a wall of text. Instead we write three
+ * short sentences: what happened, the top 2 reasons, and what to do next.
+ */
+export function sodMessage(violations) {
+  // Drop each reason's trailing full stop so they join cleanly with "; ".
+  const tidy = (s) => String(s || '').trim().replace(/\.$/, '');
+  const top = violations.slice(0, 2).map((v) => tidy(v.detail));
+  const extra = violations.length - top.length;
+  const reasons = top.join('; ') + (extra > 0 ? ` (+${extra} more)` : '');
+  return `VaultGate blocked this approval: you worked on this release. Why: ${reasons}. Next: ask an independent person to approve (VaultGate panel → Find an approver).`;
 }

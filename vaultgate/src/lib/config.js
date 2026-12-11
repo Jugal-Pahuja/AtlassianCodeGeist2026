@@ -43,6 +43,11 @@ export const DEFAULT_CONFIG = {
   // Shows the "simulate tampering" buttons on the admin page (for demos).
   demoMode: false,
 
+  // F4: when an approved release is changed (ticket or linked spec), move the
+  // ticket back to the status it was in before approval so it must be
+  // approved again. Off = only warn and mark it as drifted.
+  reopenOnDrift: true,
+
   /* ---------------------------- Part B settings ---------------------------- */
 
   // F7 break-glass. Allowed any time by default; admins can restrict it to
@@ -191,6 +196,7 @@ export function normalizeConfig(input, current) {
     breakGlassOutOfHoursOnly: bool('breakGlassOutOfHoursOnly'),
     precheckBlocks: bool('precheckBlocks'),
     fastLane: bool('fastLane'),
+    reopenOnDrift: bool('reopenOnDrift'),
     businessHours: isObj(input.businessHours)
       ? { start: clampInt(input.businessHours.start, 0, 23, 9), end: clampInt(input.businessHours.end, 1, 24, 18) }
       : current.businessHours,

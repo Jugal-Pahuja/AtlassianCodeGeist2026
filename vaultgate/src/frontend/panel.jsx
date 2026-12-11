@@ -149,6 +149,7 @@ const TONE = {
 const STATE_LOOK = {
   CLEARED: { tone: 'success', title: 'Cleared to ship', text: 'Approved by an independent person.' },
   DRIFT: { tone: 'danger', title: 'Changed after approval', text: 'Something was edited after sign-off. This release needs re-approval.' },
+  REOPENED: { tone: 'warning', title: 'Sent back for re-approval', text: 'Something was edited after sign-off, so the old approval no longer counts.' },
   EXPIRED: { tone: 'warning', title: 'Approval expired', text: 'The approval is too old to ship. Ask for a new approval.' },
   SHIPPED: { tone: 'neutral', title: 'Shipped', text: 'This release has gone live.' },
   TEMPORARY: { tone: 'warning', title: 'Emergency approval', text: 'Approved with an emergency override. A security review is due.' },
@@ -352,13 +353,19 @@ const Panel = () => {
   const [promise, setPromise] = useState({});
   const [promiseBusy, setPromiseBusy] = useState(false);
 
+  // True while a reload is in flight, so the Refresh button can show a spinner.
+  const [refreshing, setRefreshing] = useState(false);
+
   const load = () => {
     setError(null);
+    setRefreshing(true);
     invoke('getOverview')
       .then(setData)
-      .catch((e) => setError(e.message || String(e)));
+      .catch((e) => setError(e.message || String(e)))
+      .finally(() => setRefreshing(false));
   };
-  useEffect(load, []);
+  // Wrapped so the effect returns nothing (React expects nothing or a cleanup function).
+  useEffect(() => { load(); }, []);
 
   const showDiff = async (d) => {
     setDiffLoading(d.pageId);
@@ -604,6 +611,15 @@ const Panel = () => {
             ))}
           </Stack>
         </Box>
+      )}
+
+      {/* F4 re-approval: the release changed after approval and was sent back. */}
+      {data.reopened && !receipt && (
+        <SectionMessage appearance="information" title="Sent back for re-approval">
+          <Text>
+            {`${data.reopened.reason}. Receipt #${data.reopened.previousSeq} no longer covers this release${data.reopened.movedTo ? `, so VaultGate moved it back to "${data.reopened.movedTo}"` : ''}. Any independent person can approve it again, including the previous approver if they didn't make the change.`}
+          </Text>
+        </SectionMessage>
       )}
 
       {/* F2 warnings */}
@@ -962,7 +978,7 @@ const Panel = () => {
             </Inline>
             <ButtonGroup>
               {showFindApprover && <Button appearance="primary" onClick={() => setTab(1)}>Find an approver</Button>}
-              <Button appearance="subtle" onClick={load}>Refresh</Button>
+              <LoadingButton appearance="subtle" isLoading={refreshing} onClick={load}>Refresh</LoadingButton>
             </ButtonGroup>
           </Inline>
           <Inline space="space.075" alignBlock="center" shouldWrap>

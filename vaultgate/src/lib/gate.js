@@ -22,7 +22,7 @@
  */
 import { kvs } from '@forge/kvs';
 import { collectEvidence } from './evidence.js';
-import { evaluate } from './sod.js';
+import { evaluate, sodMessage } from './sod.js';
 import {
   scoreRisk, runPrecheck, activeFreeze, contractorsInvolved, quorumStatus, matchRiskAreas, matchProtectedPaths, changedFiles,
 } from './policy.js';
@@ -129,10 +129,10 @@ export function decide(a, approverId, config, now = new Date(), { approverIsAgen
     sod.allowed = false;
   }
   if (sod.violations.length) {
-    const lines = sod.violations.slice(0, 4).map((v) => `• ${v.detail}`).join('\n');
     return {
       allowed: false, kind: 'NORMAL', reason: 'SOD', sod,
-      message: `VaultGate blocked this approval: the approver can't approve work they were involved in.\n${lines}${sod.violations.length > 4 ? `\n• …and ${sod.violations.length - 4} more.` : ''}\nOpen the VaultGate panel on this ticket to find an independent approver.`,
+      // Short, scannable text: Jira's error flag collapses line breaks.
+      message: sodMessage(sod.violations),
     };
   }
 
@@ -146,7 +146,8 @@ export function decide(a, approverId, config, now = new Date(), { approverIsAgen
   if (config.precheckBlocks && a.precheck.failedRequired.length) {
     return {
       allowed: false, kind: 'NORMAL', reason: 'PRECHECK', sod,
-      message: `VaultGate pre-check: ${a.precheck.summary}\n${a.precheck.failedRequired.map((c) => `• ${c.fix}`).join('\n')}`,
+      // One line per idea, no bullets (Jira's error flag collapses line breaks).
+      message: `VaultGate pre-check failed. Missing: ${a.precheck.failedRequired.map((c) => c.title).join(', ')}. Next: ${a.precheck.failedRequired.map((c) => c.fix.replace(/\.$/, '')).join('; ')}, then try again.`,
     };
   }
 

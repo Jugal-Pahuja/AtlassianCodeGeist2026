@@ -457,3 +457,43 @@ THINGS TO DOUBLE-CHECK BEFORE BUILDING
  - Market numbers in the PDF ($6.57B revenue, $7B Marketplace,
    etc.) should be checked before we use them in the pitch.
 =====================================================================
+
+
+=====================================================================
+CHANGES MADE DURING TESTING (Dec 2026)
+=====================================================================
+1. Refresh button spinner (ticket panel)
+   The Refresh button in the VaultGate banner shows a loading spinner
+   while the panel reloads, so it is clear something is happening.
+
+2. Clearer "Transition failed" messages
+   Jira squashes line breaks in its error box, so the separation of
+   duties and pre-check messages are now three short sentences:
+   what happened, the top 2 reasons, and what to do next.
+
+3. "Verify again" spinner (admin, Receipt chain tab)
+   The Verify again button shows a loading spinner while the chain
+   is re-checked.
+
+4. Auto send-back for re-approval (F4)
+   When an approved ticket, or its linked Confluence spec, is changed
+   after approval, VaultGate moves the ticket back to the status it
+   was in before approval and posts a comment. The panel shows "Sent
+   back for re-approval" and offers "Find an approver" again.
+   Any independent person can re-approve, including the previous
+   approver if they did not make the change; whoever edited it is
+   blocked. Re-approval writes a new receipt; the old one is kept as
+   history. Admin setting: "Send changed releases back for
+   re-approval" (on by default).
+
+5. Who can approve a settings change (F17)
+   The "Settings change waiting for a second admin" box lists the
+   admins who can approve it (everyone VaultGate has seen open its
+   admin page, except the proposer), plus a note that any other Jira
+   admin can approve too. One other admin is still enough.
+
+Open item (not built yet):
+ - Settings switches show no visible names, because the UI Kit
+   Toggle "label" is for screen readers only. Fix: add a visible
+   Label next to each switch.
+=====================================================================

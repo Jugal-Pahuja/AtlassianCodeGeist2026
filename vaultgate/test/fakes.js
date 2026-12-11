@@ -119,6 +119,21 @@ export function createSite() {
       site.properties[`${m[1]}:${m[2]}`] = JSON.parse(opts.body);
       return json(200, {});
     }
+    // Workflow transitions: every status can move to every other status
+    // (like a simplified workflow). Moves are recorded for assertions.
+    if ((m = p.match(/^\/rest\/api\/3\/issue\/([^/]+)\/transitions$/))) {
+      const names = ['Backlog', 'Ready for approval', 'In Progress', 'Approved', 'Done'];
+      const transitions = names.map((name, i) => ({ id: String(100 + i), name, to: { name } }));
+      if (opts.method === 'POST') {
+        const id = JSON.parse(opts.body).transition.id;
+        const t = transitions.find((x) => x.id === id);
+        (site.moves = site.moves || []).push({ issueKey: m[1], to: t.to.name });
+        const target = site.issues[m[1]];
+        if (target) target.fields.status = { name: t.to.name, statusCategory: { key: t.to.name === 'Done' ? 'done' : 'indeterminate' } };
+        return json(204, {});
+      }
+      return json(200, { transitions });
+    }
     if (p === '/rest/api/3/user/assignable/search') {
       return json(200, site.assignable);
     }
