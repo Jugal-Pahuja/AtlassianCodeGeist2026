@@ -144,7 +144,10 @@ resolver.define('getOverview', async ({ payload, context }) => {
   // current approval. Treat the ticket as "not approved yet" so the panel
   // shows who can approve it again and offers "Find an approver".
   const lastReceipt = receipts[receipts.length - 1] || null;
-  const reopened = state?.state === 'REOPENED' && lastReceipt?.seq === state.receiptSeq;
+  // A bypassed ticket moved back out of the approval status is reopened too:
+  // the bypass stays as history, but it is no longer the ticket's status.
+  const bypassCleared = Boolean(bypassRecord) && state?.state === 'REOPENED' && state.receiptSeq === bypassRecord.seq;
+  const reopened = state?.state === 'REOPENED' && (lastReceipt?.seq === state.receiptSeq || bypassCleared);
   const latest = reopened ? null : lastReceipt;
   const latestCheck = latest ? await verifySingleReceipt(latest) : null;
 
@@ -198,7 +201,7 @@ resolver.define('getOverview', async ({ payload, context }) => {
     suggestions,
     // Set when the release was sent back for re-approval after a change.
     reopened: reopened ? {
-      previousSeq: lastReceipt.seq,
+      previousSeq: state.receiptSeq,
       movedTo: state.movedTo || null,
       at: state.since,
       reason: state.withdrawn ? `Moved back to "${state.withdrawn.to}"` : ((state.drift || []).at(-1)?.summary || 'Changed after approval'),
@@ -255,7 +258,7 @@ resolver.define('getOverview', async ({ payload, context }) => {
     liveDrift,
     // Hard lock: approved without the VaultGate check.
     bypass: bypassRecord && (!latest || bypassRecord.seq > latest.seq)
-      ? { seq: bypassRecord.seq, at: bypassRecord.approvedAt, by: bypassRecord.approverId, to: bypassRecord.transition?.to || null }
+      ? { seq: bypassRecord.seq, at: bypassRecord.approvedAt, by: bypassRecord.approverId, to: bypassRecord.transition?.to || null, cleared: bypassCleared }
       : null,
     // Code evidence: is it required for this release?
     needsCode: Boolean(a.needsCode),

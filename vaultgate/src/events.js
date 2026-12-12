@@ -282,7 +282,7 @@ async function handleTicketEdit(event, config) {
 async function handlePulledBack(event) {
   const issueKey = event.issue.key;
   const seq = (await getActive())[issueKey];
-  if (!seq) return false;
+  if (!seq) return handleBypassPulledBack(event);
   const item = (event.changelog?.items || []).find((i) => i.fieldId === 'status' || i.field === 'status');
   if (!item) return false;
   const toId = item.to ? String(item.to) : null;
@@ -314,6 +314,34 @@ async function handlePulledBack(event) {
       adf.text(` moved this ticket back to "${movedTo}", so receipt #${seq} no longer counts. It needs a fresh independent approval before it can ship.`),
     ),
   ]);
+  return true;
+}
+
+/**
+ * A BYPASSED ticket (approved without VaultGate) that is moved out of the
+ * approval status is no longer approved at all: show it as needing a fresh
+ * independent approval again. The BYPASS record stays in the chain forever.
+ */
+async function handleBypassPulledBack(event) {
+  const issueKey = event.issue.key;
+  const current = await getState(issueKey);
+  if (current?.state !== 'BYPASSED') return false;
+  const item = (event.changelog?.items || []).find((i) => i.fieldId === 'status' || i.field === 'status');
+  if (!item) return false;
+  const toId = item.to ? String(item.to) : null;
+  if (toId && (await getGuardedStatuses()).includes(toId)) return false;
+  if (event.issue.fields?.status?.statusCategory?.key === 'done') return false;
+
+  const at = event.eventCreatedDate || new Date().toISOString();
+  const movedTo = item.toString || event.issue.fields?.status?.name || 'an earlier status';
+  await setState(issueKey, {
+    ...current,
+    state: 'REOPENED',
+    movedTo,
+    since: at,
+    withdrawn: { by: event.atlassianId || null, from: item.fromString || null, to: movedTo, at },
+    history: [...(current.history || []), { from: 'BYPASSED', to: 'REOPENED', at, note: `Moved back to "${movedTo}" after bypass record #${current.receiptSeq}` }].slice(-50),
+  });
   return true;
 }
 

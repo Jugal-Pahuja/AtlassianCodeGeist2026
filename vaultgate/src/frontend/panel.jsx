@@ -561,7 +561,8 @@ const Panel = () => {
   const approved = Boolean(receipt) && state?.state !== 'SHIPPED';
   const okPages = (evidence.pages || []).filter((p) => p.ok);
   const agentIds = new Set((data.agents || []).map((a) => a.accountId));
-  const canSignOff = viewerDecision.allowed || viewerDecision.reason === 'QUORUM';
+  // PROMISE: the viewer may approve once they sign, so the promise card must show.
+  const canSignOff = viewerDecision.allowed || ['QUORUM', 'PROMISE'].includes(viewerDecision.reason);
   const receiptBroken = Boolean(receipt) && !receipt.check?.ok;
   const checks = precheck?.checks || [];
   const checksDone = checks.filter((c) => c.ok).length;
@@ -572,7 +573,7 @@ const Panel = () => {
   const autopilot = data.autopilot || { on: false };
   const lane = autopilot.lane;
   let status;
-  if (data.bypass) {
+  if (data.bypass && !data.bypass.cleared) {
     status = STATE_LOOK.BYPASSED;
   } else if (receiptBroken) {
     status = { tone: 'danger', title: 'Approval record altered', text: 'This receipt no longer matches its fingerprint. Ask a Jira admin to check the chain.' };
@@ -1076,7 +1077,7 @@ const Panel = () => {
               render={(r) => (
                 <Inline space="space.100" alignBlock="center">
                   <Icon glyph={lane.lane === 'STANDARD' ? 'check-circle' : 'info'} label="" size="small" color={lane.lane === 'STANDARD' ? 'color.icon.success' : 'color.icon.subtle'} />
-                  <Text>{r}</Text>
+                  <Text>{r.text}</Text>
                 </Inline>
               )}
             />
