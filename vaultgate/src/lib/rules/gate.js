@@ -178,7 +178,7 @@ export function decide(a, approverId, config, now = new Date(), { approverIsAgen
   if (needsPromise(a, config) && !a.promises?.[approverId]) {
     return {
       allowed: false, kind: 'NORMAL', reason: 'PROMISE', sod,
-      message: `VaultGate: this release is risk ${a.risk.level}. Before approving, sign the Approver Promise in the VaultGate panel on this ticket ("I reviewed the code", "I checked the rollback plan", "I have no personal link to this work").`,
+      message: `VaultGate: this release is risk ${a.risk.level}. Before approving, sign the Approver Promise in the VaultGate panel on this ticket ("I reviewed the change itself", "I checked the rollback plan", "I have no conflict of interest").`,
     };
   }
 
@@ -206,9 +206,9 @@ export function needsPromise(a, config) {
 }
 
 export const PROMISE_ITEMS = [
-  { id: 'reviewed', text: 'I reviewed the code / change itself, not just the ticket.' },
-  { id: 'rollback', text: 'I checked the rollback plan and believe it works.' },
-  { id: 'independent', text: 'I have no personal link to this work or the people who did it.' },
+  { id: 'reviewed', text: 'I reviewed the change itself (code, spec or settings), not only the ticket.' },
+  { id: 'rollback', text: 'I checked the rollback plan and it would undo this change.' },
+  { id: 'independent', text: 'I did not work on this change and have no conflict of interest with those who did.' },
 ];
 
 /** F23: save a signed promise (all items must be ticked). */

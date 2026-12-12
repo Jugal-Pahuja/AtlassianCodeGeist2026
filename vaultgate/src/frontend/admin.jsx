@@ -111,7 +111,7 @@ const HeatTable = ({ rows, label }) => (
   />
 );
 
-const changeCard = xcss({ backgroundColor: 'color.background.neutral.subtle', borderColor: 'color.border', borderWidth: 'border.width', borderStyle: 'solid', borderRadius: 'border.radius', padding: 'space.150' });
+const changeCard = xcss({ backgroundColor: 'color.background.neutral.subtle', borderColor: 'color.border', borderWidth: 'border.width', borderStyle: 'solid', borderRadius: 'radius.medium', padding: 'space.150' });
 
 /** F17: the proposed settings changes, one readable card per setting. */
 const ProposalChanges = ({ items }) => (
@@ -200,6 +200,14 @@ const Admin = () => {
   // Control self-test and chain anchor.
   const [selfTest, setSelfTest] = useState(null);
   const [anchorResult, setAnchorResult] = useState(null);
+  // Teamwork Graph probe (read-only).
+  const [probeKey, setProbeKey] = useState('');
+  const [probe, setProbe] = useState(null);
+  const [openPack, setOpenPack] = useState(null);
+  // Custom rule pack (rule file).
+  const [ruleText, setRuleText] = useState('');
+  const [rulePreview, setRulePreview] = useState(null);
+  const [ruleResult, setRuleResult] = useState(null);
   // Confluence spaces for the Audit Room picker.
   const [spaces, setSpaces] = useState(null);
 
@@ -521,6 +529,30 @@ const Admin = () => {
             {data.twg?.connected
               ? <Text>{`Connected. Release statuses are published to Teamwork Graph${data.twg.lastPublish ? ` — last: ${data.twg.lastPublish.issueKey} at ${when(data.twg.lastPublish.at)}` : ''}.`}</Text>
               : <Text>Not connected yet. In Atlassian Administration → Apps → Connected apps → VaultGate → Connections, click Connect on "VaultGate Release Status".</Text>}
+
+            <Heading as="h3" size="small">Teamwork Graph probe</Heading>
+            <Text>Shows what Teamwork Graph returns on this site: your teams, pull requests you created or reviewed, and commits linked to a ticket. Read-only, runs with your own access. It does not change any rule.</Text>
+            <Inline space="space.100" alignBlock="end" shouldWrap>
+              <Stack space="space.050">
+                <Label labelFor="probeKey">Ticket (optional)</Label>
+                <Textfield id="probeKey" placeholder="PAY-1" value={probeKey} onChange={(e) => setProbeKey(e.target.value)} />
+              </Stack>
+              <LoadingButton isLoading={busy === 'probe'} onClick={() => run('probe', async () => { setProbe(await invoke('probeGraph', { issueKey: probeKey })); })}>Run probe</LoadingButton>
+            </Inline>
+            {probe?.error && <SectionMessage appearance="error"><Text>{probe.error}</Text></SectionMessage>}
+            {probe?.results && (
+              <DynamicTable
+                head={{ cells: [{ key: 's', content: 'Check' }, { key: 'r', content: 'Result' }, { key: 'd', content: 'Details' }] }}
+                rows={probe.results.map((r) => ({
+                  key: r.id,
+                  cells: [
+                    { key: 's', content: r.title },
+                    { key: 'r', content: <Lozenge appearance={r.ok ? (r.count === 0 ? 'moved' : 'success') : 'removed'} isBold>{r.ok ? (r.count === null ? 'Works' : `${r.count} found`) : 'Failed'}</Lozenge> },
+                    { key: 'd', content: <Text>{r.ok ? (r.sample.join(', ') || '—') : r.error}</Text> },
+                  ],
+                }))}
+              />
+            )}
           </Stack>
   );
 
@@ -772,21 +804,77 @@ const Admin = () => {
   const radarView = (
           <Stack space="space.200">
             <Heading as="h3" size="small">Rule packs</Heading>
-            <Text>One click switches on the rules a regulator expects. Each switch is a settings change, so a second admin must approve it.</Text>
-            {(data.packs || []).map((pk) => (
-              <Box key={pk.id} xcss={cardStyle}>
-                <Inline space="space.150" alignBlock="center" spread="space-between">
-                  <Stack space="space.050">
-                    <Inline space="space.100" alignBlock="center"><Text weight="bold">{pk.name}</Text>{pk.active && <Lozenge appearance="success">On</Lozenge>}</Inline>
-                    <Text size="small">{pk.summary}</Text>
-                  </Stack>
-                  <LoadingButton isLoading={busy === `pack-${pk.id}`} appearance={pk.active ? 'default' : 'primary'}
-                    onClick={() => run(`pack-${pk.id}`, async () => { await invoke('setPack', { packId: pk.id, on: !pk.active }); load(); })}>
-                    {pk.active ? 'Switch off' : 'Switch on'}
-                  </LoadingButton>
+            <Text>One click switches on the rules a standard expects. Each switch is a settings change, so a second admin must approve it.</Text>
+            {[['international', 'International standards'], ['regional', 'Regional example']].map(([scope, label]) => {
+              const packs = (data.packs || []).filter((pk) => pk.scope === scope);
+              if (!packs.length) return null;
+              return (
+                <Stack key={scope} space="space.100">
+                  <Text weight="bold">{label}</Text>
+                  {scope === 'regional' && <Subtle size="small">Shows how a bank adds its own regulator's rules. Adapt it before use; it is not a standard.</Subtle>}
+                  {packs.map((pk) => (
+                    <Box key={pk.id} xcss={cardStyle}>
+                      <Inline space="space.150" alignBlock="center" spread="space-between">
+                        <Stack space="space.050">
+                          <Inline space="space.100" alignBlock="center"><Text weight="bold">{pk.name}</Text>{pk.active && <Lozenge appearance="success">On</Lozenge>}</Inline>
+                          <Text size="small">{pk.summary}</Text>
+                          <Inline><Button appearance="subtle" spacing="compact" onClick={() => setOpenPack(openPack === pk.id ? null : pk.id)}>{openPack === pk.id ? 'Hide rules' : 'View rules'}</Button></Inline>
+                          {openPack === pk.id && (
+                            <Stack space="space.050">
+                              {(pk.rules || []).map((r, i) => <Text key={i} size="small">{`• ${r}`}</Text>)}
+                              <Subtle size="small">Switching it on only tightens these settings; it never loosens a rule you already have.</Subtle>
+                            </Stack>
+                          )}
+                        </Stack>
+                        <LoadingButton isLoading={busy === `pack-${pk.id}`} appearance={pk.active ? 'default' : 'primary'}
+                          onClick={() => run(`pack-${pk.id}`, async () => { await invoke('setPack', { packId: pk.id, on: !pk.active }); load(); })}>
+                          {pk.active ? 'Switch off' : 'Switch on'}
+                        </LoadingButton>
+                      </Inline>
+                    </Box>
+                  ))}
+                </Stack>
+              );
+            })}
+
+            <Heading as="h3" size="small">Your own rule pack</Heading>
+            <Box xcss={cardStyle}>
+              <Stack space="space.150">
+                <Text>Write your bank's rules in VaultGate's rule template and paste the file here. VaultGate checks every line with fixed rules, shows exactly what will change, and a second admin approves it before anything is enforced.</Text>
+                <Stack space="space.050">
+                  <Subtle size="small">• Rules can only be made stricter. A line that would weaken a rule rejects the whole file.</Subtle>
+                  <Subtle size="small">• One mistake rejects the whole file. Nothing is guessed, and unknown fields are errors.</Subtle>
+                  <Subtle size="small">• People (contractors, CAB members, approvers) are chosen in Settings, never in a file. Hard locks cannot be changed.</Subtle>
+                </Stack>
+                <Inline space="space.100" shouldWrap>
+                  <LoadingButton isLoading={busy === 'tpl'} onClick={() => run('tpl', async () => { const t = await invoke('ruleFileTemplate'); setRuleText(t.text); setRulePreview(null); setRuleResult(null); })}>Start from the template</LoadingButton>
                 </Inline>
-              </Box>
-            ))}
+                <Label labelFor="ruleText">Rule file (JSON)</Label>
+                <TextArea id="ruleText" value={ruleText} minimumRows={8} resize="vertical" onChange={(e) => { setRuleText(e.target.value); setRulePreview(null); setRuleResult(null); }} />
+                <Inline space="space.100" shouldWrap>
+                  <LoadingButton isLoading={busy === 'checkRules'} isDisabled={!ruleText.trim()} onClick={() => run('checkRules', async () => { setRuleResult(null); setRulePreview(await invoke('previewRuleFile', { text: ruleText })); })}>Check file</LoadingButton>
+                  {rulePreview?.ok && !rulePreview.nothingChanged && (
+                    <LoadingButton appearance="primary" isLoading={busy === 'applyRules'} onClick={() => run('applyRules', async () => { const r = await invoke('applyRuleFile', { text: ruleText }); setRuleResult(r); load(); })}>Propose these rules</LoadingButton>
+                  )}
+                </Inline>
+                {rulePreview && !rulePreview.ok && (
+                  <SectionMessage appearance="error" title={`The file was not accepted (${rulePreview.errors.length} problem${rulePreview.errors.length === 1 ? '' : 's'})`}>
+                    {rulePreview.errors.map((e, i) => <Text key={i}>{`• ${e}`}</Text>)}
+                  </SectionMessage>
+                )}
+                {rulePreview?.ok && rulePreview.nothingChanged && <SectionMessage appearance="information"><Text>{`"${rulePreview.name}" is valid, but your settings already meet every rule in it.`}</Text></SectionMessage>}
+                {rulePreview?.ok && !rulePreview.nothingChanged && (
+                  <Stack space="space.100">
+                    <Text>{`"${rulePreview.name}" is valid. File fingerprint ${rulePreview.sha256.slice(0, 16)}…`}</Text>
+                    <ProposalChanges items={rulePreview.items} />
+                  </Stack>
+                )}
+                {ruleResult && !ruleResult.ok && (
+                  <SectionMessage appearance="error">{(ruleResult.errors || []).map((e, i) => <Text key={i}>{`• ${e}`}</Text>)}</SectionMessage>
+                )}
+                {ruleResult?.ok && <SectionMessage appearance="success"><Text>{ruleResult.applied ? 'Applied and recorded in the receipt chain.' : 'Proposed. Another Jira admin must approve it (see the box at the top).'}</Text></SectionMessage>}
+              </Stack>
+            </Box>
 
             <Heading as="h3" size="small">Rule Change Radar</Heading>
             <Text>When a watched Confluence rule page changes, it shows up here. Ask the VaultGate Rovo agent to break the change into to-dos; its drafts wait below for your approval.</Text>
@@ -1403,33 +1491,39 @@ const Admin = () => {
       {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
 
       {/* F17: pending settings change */}
-      {data.proposal && (
-        <SectionMessage appearance="warning" title={`Settings change waiting for a second admin: ${data.proposal.label}`}>
-          <Stack space="space.100">
-            <Inline space="space.050" alignBlock="center"><Text>Proposed by</Text><User accountId={data.proposal.proposedBy} /><Text>{when(data.proposal.at)}</Text></Inline>
-            {data.proposal.items ? <ProposalChanges items={data.proposal.items} /> : (data.proposal.text || []).map((t, i) => <Text key={i} size="small">{`• ${t}`}</Text>)}
-            <Inline space="space.100">
-              <LoadingButton appearance="primary" isLoading={busy === 'approve'} isDisabled={data.proposal.proposedBy === data.viewerId}
-                onClick={() => run('approve', async () => { await invoke('approveSettings', { id: data.proposal.id }); load(); })}>Approve change</LoadingButton>
-              <LoadingButton isLoading={busy === 'reject'} onClick={() => run('reject', async () => { await invoke('rejectSettings', { id: data.proposal.id }); load(); })}>Reject</LoadingButton>
-            </Inline>
-            {data.proposal.proposedBy === data.viewerId && <HelperMessage>You proposed this change, so a different Jira admin must approve it.</HelperMessage>}
-            {/* Who can approve: every admin VaultGate has seen, except the proposer. */}
-            {(() => {
-              const eligible = (data.knownAdmins || []).filter((id) => id !== data.proposal.proposedBy);
-              return (
-                <Stack space="space.050">
-                  <Text size="small">Can approve this change:</Text>
-                  {eligible.length
-                    ? <Inline space="space.100" shouldWrap>{eligible.map((id) => <User key={id} accountId={id} />)}</Inline>
-                    : <Text size="small">No other admin has opened VaultGate yet.</Text>}
-                  <Text size="small">{"Any other Jira admin can approve too. This list shows admins who have opened VaultGate's admin page; the proposer can never approve their own change."}</Text>
-                </Stack>
-              );
-            })()}
-          </Stack>
-        </SectionMessage>
-      )}
+      {data.proposal && (() => {
+        const mine = data.proposal.proposedBy === data.viewerId;
+        const approvers = (data.knownAdmins || []).filter((id) => id !== data.proposal.proposedBy);
+        return (
+          <SectionMessage appearance="information" title={`Settings change waiting for approval: ${data.proposal.label}`}>
+            <Stack space="space.150">
+              <Inline space="space.050" alignBlock="center" shouldWrap>
+                <Subtle size="small">Proposed by</Subtle><User accountId={data.proposal.proposedBy} /><Subtle size="small">{`· ${when(data.proposal.at)}`}</Subtle>
+              </Inline>
+              {data.proposal.items ? <ProposalChanges items={data.proposal.items} /> : (data.proposal.text || []).map((t, i) => <Text key={i}>{`• ${t}`}</Text>)}
+              <Inline space="space.050" alignBlock="center" shouldWrap>
+                <Subtle size="small">Can approve:</Subtle>
+                {approvers.map((id) => <User key={id} accountId={id} />)}
+                <Subtle size="small">{approvers.length ? 'or any other Jira admin' : 'any other Jira admin'}</Subtle>
+              </Inline>
+              {mine
+                ? (
+                  <Inline space="space.100" alignBlock="center" shouldWrap>
+                    <Text>Another Jira admin must approve this change.</Text>
+                    <LoadingButton isLoading={busy === 'reject'} onClick={() => run('reject', async () => { await invoke('rejectSettings', { id: data.proposal.id }); load(); })}>Withdraw</LoadingButton>
+                  </Inline>
+                )
+                : (
+                  <Inline space="space.100">
+                    <LoadingButton appearance="primary" isLoading={busy === 'approve'}
+                      onClick={() => run('approve', async () => { await invoke('approveSettings', { id: data.proposal.id }); load(); })}>Approve change</LoadingButton>
+                    <LoadingButton isLoading={busy === 'reject'} onClick={() => run('reject', async () => { await invoke('rejectSettings', { id: data.proposal.id }); load(); })}>Reject</LoadingButton>
+                  </Inline>
+                )}
+            </Stack>
+          </SectionMessage>
+        );
+      })()}
 
       <TabBar tabs={AREAS} active={area} onSelect={setArea} />
 

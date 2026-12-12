@@ -3,7 +3,7 @@
 This list covers everything added from **6 to 11 Dec 2026** (commits `bfb7195`, `11bc490` and `ddf6d1b`).
 Tick each box as you go. If something fails, note **what you did, what you expected, what you saw**, and take a screenshot.
 
-Automated tests already pass (`cd vaultgate && npm test` → **162 passing**). This checklist is about checking it on the **real Jira site**.
+Automated tests already pass (`cd vaultgate && npm test` → **174 passing**). This checklist is about checking it on the **real Jira site**.
 
 - **Site:** https://one-atlas-zsuy.atlassian.net
 - **Environment:** development (deploy the latest `main` first; the deploy output must still say "eligible for the Runs on Atlassian program")
@@ -231,7 +231,8 @@ Added after the first checklist. Approvers review as they see fit; VaultGate onl
   - [ ] re-approving writes a **new receipt**; the old receipt is still in the chain (Approvals → Receipt chain: chain intact)
 - [ ] Same test, but edit the **linked Confluence spec** instead of the ticket → same send-back.
 - [ ] **Settings → Rules** → turn **off** "Send changed releases back for re-approval" → editing after approval only warns (red "Changed after approval"), the ticket stays where it is.
-- [ ] **Who can approve a settings change:** with "Settings changes need a second Jira admin" on, save a setting → the yellow box lists the admins who can approve (everyone who has opened the VaultGate admin page, except the proposer).
+- [ ] **Settings change box:** with "Settings changes need a second Jira admin" on, save a setting → a blue box at the top says "Settings change waiting for approval", who proposed it and when, one card per changed setting, and "Can approve:" with the other admins who have opened VaultGate (or any other Jira admin). The proposer sees "Another Jira admin must approve this change." and a **Withdraw** button; another admin sees **Approve change** / **Reject**.
+- [ ] **Rule packs:** Change control → Rule change radar → packs are grouped as **International standards** (PCI DSS v4.0, EU DORA, SOX ITGC) and **Regional example** (RBI, marked as an example to adapt, not a standard).
 - [ ] Known open item: settings **switches show no visible name** (the toggle label is only read by screen readers). Note which switches are affected.
 
 ## 5d. Fixes from the code audit (commit `ddf6d1b`)
@@ -298,6 +299,20 @@ Open Rovo chat → pick the **VaultGate** agent. Every answer must come from Vau
 - [ ] Rovo → VaultGate agent: **"What's blocking my releases?"** → lists your open tickets with VaultGate status and a next step; tickets you can't see never appear.
 - [ ] **"Why was PAY-1 sent back?"** (after editing its spec post-approval) → says which spec and version changed, who, when, and that it needs a fresh independent approval. On a clean ticket: "Nothing was changed after approval."
 - [ ] Optional (MCP bonus): a site admin exposes VaultGate's tools to external AI clients; connect an MCP-capable coding assistant to `https://mcp.atlassian.com/forge/<app id>` following `vaultgate/integrations/coding-assistants/README.md`, then run: get rules → register AI change → "can I approve PAY-1?" → **NO**.
+
+## 5j. Teamwork Graph probe (decides whether we build graph features)
+
+- [ ] Connect a test GitHub repo to the site (Jira → Apps → GitHub for Jira). Open a pull request whose title contains `PAY-1`; a **second account** reviews and approves it. Link both GitHub accounts to their Atlassian accounts if asked.
+- [ ] Admin → **Audit → Audit Room** (bottom) → **Teamwork Graph probe** → ticket `PAY-1` → **Run probe**. Screenshot the whole table.
+- [ ] Expected: "Connection" **Works**. For each other row, note **N found**, **0 found** or **Failed** plus the error text. Send the screenshot; it decides what we build next.
+
+## 5k. Jugal's review round
+
+- [ ] **Deploy reported twice:** report the same deploy (same ticket, commit, environment) twice → the panel's "Approved = shipped" card shows **one** row with "reported 2×" and the newest time; only one comment. PAY-15's old duplicate rows now show as one.
+- [ ] **Approver Promise wording:** the three lines read "I reviewed the change itself (code, spec or settings), not only the ticket." / "I checked the rollback plan and it would undo this change." / "I did not work on this change and have no conflict of interest with those who did."
+- [ ] **Rule packs:** ISO/IEC 27001:2022 is listed first under International standards; every pack has **View rules** showing exactly what it turns on.
+- [ ] **Your own rule pack** (Change control → Rule change radar): **Start from the template** → **Check file** → preview cards of every change → **Propose these rules** → the blue box at the top asks a second admin. After approval the settings show the new rules and the receipt chain has a settings record named `Custom rule pack "…" (SHA-256 …)`.
+- [ ] Guardrails: change the template to `"expiryDays": 365` → **Check file** says it would weaken the rule and nothing can be proposed. Add `"contractors": [...]` or `"failClosed": false` → rejected as "not a rule a file can set". Break the JSON → "Not valid JSON".
 
 ---
 

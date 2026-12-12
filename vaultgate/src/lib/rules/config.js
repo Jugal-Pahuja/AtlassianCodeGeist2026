@@ -13,7 +13,7 @@ import { normalizeIdentity } from '../change/code.js';
 const CONFIG_KEY = 'config';
 
 // F18 rule pack ids (definitions live in packs.js).
-export const KNOWN_PACKS = ['RBI', 'PCI-DSS', 'DORA', 'SOX'];
+export const KNOWN_PACKS = ['ISO27001', 'PCI-DSS', 'DORA', 'SOX', 'RBI'];
 
 export const DEFAULT_CONFIG = {
   // How many "steps back" to look for hidden involvement (1 = direct links

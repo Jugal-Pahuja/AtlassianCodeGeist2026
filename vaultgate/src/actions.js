@@ -341,7 +341,7 @@ export const reportDeploymentAction = safe(async (payload, context) => {
   const issueKey = issueKeyFrom(payload);
   await assertUserCanViewIssue(issueKey);
   const result = await reportDeployment({ issueKey, commitId: payload.commitId, environment: payload.environment, by: who(context) });
-  return { ok: true, verdict: result.verdict, deployed: result.sha, approved: result.approvedCommit, receipt: result.receiptSeq };
+  return { ok: true, verdict: result.verdict, deployed: result.sha, approved: result.approvedCommit, receipt: result.receiptSeq, repeat: Boolean(result.repeat), reports: result.reports };
 });
 
 /** F18 — open releases affected by a rule change. */

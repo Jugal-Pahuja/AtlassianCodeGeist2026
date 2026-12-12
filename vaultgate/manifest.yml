@@ -569,3 +569,9 @@ permissions:
     - manage:jira-project
     # Forge Key-Value Storage for receipts and settings.
     - storage:app
+    # Teamwork Graph, read-only (admin probe). Never used to allow an approval.
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:issue:jira
+    - read:graph:pull-request:external
+    - read:graph:commit:external

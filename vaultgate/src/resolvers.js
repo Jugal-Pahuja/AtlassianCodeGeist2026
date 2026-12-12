@@ -14,7 +14,7 @@ import ResolverModule from '@forge/resolver';
 // @forge/resolver is a CommonJS package; depending on how the bundler wraps it,
 // the class arrives either directly or on `.default`. Accept both.
 const Resolver = ResolverModule.default || ResolverModule;
-import { getConfig } from './lib/rules/config.js';
+import { getConfig, normalizeConfig } from './lib/rules/config.js';
 import { involvedPeople } from './lib/rules/sod.js';
 import {
   getReceiptsForIssue, verifyReceiptList, getReceipt, loadAllReceipts, verifyChain,
@@ -36,6 +36,9 @@ import {
 } from './lib/change/review.js';
 import { getState } from './lib/rules/state.js';
 import { findBuddyRings, findRubberStamps, ringForPair, getBuddyRingsCached } from './lib/reports/insights.js';
+import { probeGraph } from './lib/atlassian/graph.js';
+import { groupDeploys } from './lib/change/shipcheck.js';
+import { parseRuleFile, RULE_FILE_TEMPLATE } from './lib/record/rulefile.js';
 import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue, getAssignableUsers } from './lib/atlassian/jira.js';
 import { kvs } from '@forge/kvs';
 import { assess, decide, signPromise, needsPromise, PROMISE_ITEMS } from './lib/rules/gate.js';
@@ -56,7 +59,7 @@ import { breakGlassAllowed } from './lib/rules/policy.js';
 import {
   buildScorecard, buildAuditPack, publishAuditRoom, pickSample, buildSamplePack, allRuleTags, upsertPage, attachJson,
 } from './lib/record/audit.js';
-import { proposeChange, approveChange, rejectChange, getProposal } from './lib/record/governance.js';
+import { proposeChange, approveChange, rejectChange, getProposal, diffConfig, explainChanges } from './lib/record/governance.js';
 import { applyPack, removePack, listPacks } from './lib/record/packs.js';
 import { startReplay, replayStep, getReplay } from './lib/reports/replay.js';
 import { scanProjectAccess, removeRole } from './lib/atlassian/access.js';
@@ -252,7 +255,7 @@ resolver.define('getOverview', async ({ payload, context }) => {
       signedBy: Object.keys(a.promises || {}),
     },
     agents: evidence.agents || [],
-    deploys: ((await kvs.get('deploy-log')) || []).filter((d) => d.issueKey === issueKey).slice(-3),
+    deploys: groupDeploys(((await kvs.get('deploy-log')) || []).filter((d) => d.issueKey === issueKey)).slice(-3),
     approvedCommit: latest?.approvedCommit || null,
     state: state || null,
     liveDrift,
@@ -470,6 +473,19 @@ resolver.define('runSelfTest', async ({ context }) => {
 });
 
 /** Anchor the receipt chain head in Confluence now (also done weekly). */
+/** Teamwork Graph probe: what the graph returns on this site. Read-only, admin-only, runs as the admin. */
+resolver.define('probeGraph', async ({ payload, context }) => {
+  await assertJiraAdmin();
+  const key = String(payload?.issueKey || '').trim().toUpperCase();
+  let issueId = null;
+  if (key) {
+    if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(key)) return { error: 'Give a ticket key like PAY-1, or leave it empty.' };
+    await assertUserCanViewIssue(key);
+    issueId = (await getIssue(key))?.id || null;
+  }
+  return probeGraph({ accountId: context.accountId, cloudId: context.cloudId, issueId });
+});
+
 resolver.define('anchorNow', async () => {
   await assertJiraAdmin();
   return publishAnchor((await getConfig()).auditSpaceKey);
@@ -661,6 +677,30 @@ resolver.define('approveSettings', async ({ payload, context }) => {
 resolver.define('rejectSettings', async ({ payload }) => {
   await assertJiraAdmin();
   return rejectChange(payload?.id);
+});
+
+/** Custom rule pack: check a rule file and preview what it would change. Admin only; changes nothing. */
+resolver.define('previewRuleFile', async ({ payload }) => {
+  await assertJiraAdmin();
+  const current = await getConfig();
+  const parsed = parseRuleFile(payload?.text, current);
+  if (!parsed.ok) return { ok: false, errors: parsed.errors };
+  const changes = diffConfig(current, normalizeConfig(parsed.next, current));
+  return { ok: true, name: parsed.name, sha256: parsed.sha256, items: explainChanges(changes), nothingChanged: !changes.length };
+});
+
+/** Custom rule pack: propose it as a settings change (second admin + receipt chain). Re-checked here, never trusted from the preview. */
+resolver.define('applyRuleFile', async ({ payload, context }) => {
+  await assertJiraAdmin();
+  const parsed = parseRuleFile(payload?.text, await getConfig());
+  if (!parsed.ok) return { ok: false, errors: parsed.errors };
+  return { ok: true, ...(await proposeChange(parsed.next, context.accountId, `Custom rule pack "${parsed.name}" (SHA-256 ${parsed.sha256.slice(0, 16)})`)) };
+});
+
+/** Ready-to-edit rule file template. */
+resolver.define('ruleFileTemplate', async () => {
+  await assertJiraAdmin();
+  return { text: JSON.stringify(RULE_FILE_TEMPLATE, null, 2) };
 });
 
 /** F18: one-click rule packs (also a proposed settings change). */

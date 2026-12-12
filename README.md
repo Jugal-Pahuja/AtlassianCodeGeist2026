@@ -142,6 +142,15 @@ Linked ticket or spec, rollback plan, testing evidence, security review for high
 tickets, no unticked items in the linked spec's checklist. Required items can block approval; the rest are
 suggestions.
 
+### Rule packs and your own rules
+- **International standards** in one click: ISO/IEC 27001:2022, PCI DSS v4.0, SOX ITGC, EU DORA, plus one
+  regional example (RBI) to show how a bank adds its own regulator. **View rules** shows exactly what each
+  pack turns on; packs only ever tighten settings.
+- **Your own rule pack:** write your bank's rules in VaultGate's JSON template and paste it in. Fixed code
+  checks every line (no AI): rules can only be made **stricter**, unknown fields and any weakening reject the
+  whole file, people are never taken from a file, hard locks never change. You see a preview of every change,
+  a second admin approves it, and it is recorded in the receipt chain with the file's SHA-256 fingerprint.
+
 ### Administration
 - **Home**: status, headline numbers, an automatic **setup checklist** with "Show me how" / "Fix",
   recent activity, alerts, one-click Jira searches by VaultGate status.
@@ -198,7 +207,7 @@ Each bank maps them to its own control library.
 ```bash
 cd vaultgate
 npm install
-npm test                 # 162 automated tests
+npm test                 # 174 automated tests
 forge deploy -e development
 forge install -e development --site <your-site>.atlassian.net --product jira
 ```
@@ -306,7 +315,9 @@ Scheduled jobs ────────────► scheduled.js ─┘      
 - **Permissions:** `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:page:confluence`,
   `read:confluence-content.summary`, `read:space:confluence`, `write:page:confluence`,
   `write:confluence-file`, `read:object:jira`, `write:object:jira`, `delete:object:jira`,
-  `manage:jira-project`, `storage:app`.
+  `manage:jira-project`, `storage:app`, and read-only Teamwork Graph scopes (`read:graph:user:atlassian`,
+  `read:graph:team:atlassian`, `read:graph:issue:jira`, `read:graph:pull-request:external`,
+  `read:graph:commit:external`) used only by the admin's Teamwork Graph probe.
 
 ## 12. Security and privacy
 
@@ -322,7 +333,7 @@ Scheduled jobs ────────────► scheduled.js ─┘      
 cd vaultgate && npm test
 ```
 
-162 automated tests run the real handlers (validator, events, resolvers, actions) against in-memory
+174 automated tests run the real handlers (validator, events, resolvers, actions) against in-memory
 fakes of Jira, Confluence and Forge storage. They cover every rule, the hard locks, the bypass detector,
 signed code evidence (forged, copied, replayed, unmapped), the chain (tampering, deletion, rebuilt chain
 vs. Confluence anchor, race-safe numbering), Auditor Autopilot statuses, the Review room, Change Autopilot

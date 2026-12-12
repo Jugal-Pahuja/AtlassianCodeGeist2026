@@ -729,7 +729,7 @@ const Panel = () => {
             {(data.deploys || []).map((d, i) => (
               <Inline key={i} space="space.100" alignBlock="center" shouldWrap>
                 <Lozenge appearance={d.verdict === 'MATCH' ? 'success' : d.verdict === 'UNVERIFIED' ? 'moved' : 'removed'}>{d.verdict}</Lozenge>
-                <Subtle>{`Deployed ${String(d.sha || '').slice(0, 12)} to ${d.environment || 'production'} · ${when(d.at)}`}</Subtle>
+                <Subtle>{`Deployed ${String(d.sha || '').slice(0, 12)} to ${d.environment || 'production'} · ${when(d.at)}${(d.reports || 1) > 1 ? ` · reported ${d.reports}×` : ''}`}</Subtle>
               </Inline>
             ))}
           </Stack>

@@ -48,6 +48,7 @@ before(async () => {
     board: await import('../src/lib/reports/board.js'),
     audit: await import('../src/lib/record/audit.js'),
     receipts: await import('../src/lib/record/receipts.js'),
+    config: await import('../src/lib/rules/config.js'),
   };
 });
 
@@ -461,4 +462,102 @@ test('NOT_NOW: F20 power combos and F25 boss-pressure are not in the app', () =>
     const text = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
     assert.doesNotMatch(text, /power.?combo|toxic.?combo|boss.?pressure|reporting.?line|\bF20\b|\bF25\b/i, `${f} must not contain F20/F25`);
   }
+});
+
+/* ===================== Jugal's review: deploys, packs, rule file ===================== */
+
+test('F19: the same deploy reported twice is one row (reported 2×), no second comment', async () => {
+  await approve('PAY-1', 'rahul'); // approved without a commit id -> UNVERIFIED
+  const first = await action('reportDeploymentAction', { issueKey: 'PAY-1', commitId: SHA }, 'ci');
+  const n = comments('PAY-1').length;
+  const again = await action('reportDeploymentAction', { issueKey: 'PAY-1', commitId: SHA }, 'ci');
+  assert.equal(first.verdict, 'UNVERIFIED');
+  assert.equal(again.repeat, true);
+  assert.equal(comments('PAY-1').length, n, 'no repeat comment');
+  const log = (await kvs.get('deploy-log')).filter((d) => d.issueKey === 'PAY-1');
+  assert.equal(log.length, 1);
+  assert.equal(log[0].reports, 2);
+  await action('reportDeploymentAction', { issueKey: 'PAY-1', commitId: SHA, environment: 'staging' }, 'ci');
+  assert.equal((await kvs.get('deploy-log')).filter((d) => d.issueKey === 'PAY-1').length, 2, 'another environment is its own row');
+  // Old logs with duplicates are grouped for display.
+  const grouped = lib.shipcheck.groupDeploys([{ issueKey: 'X', sha: 'a', environment: 'p', verdict: 'UNVERIFIED', at: '1' }, { issueKey: 'X', sha: 'a', environment: 'p', verdict: 'UNVERIFIED', at: '2' }]);
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].reports, 2);
+  assert.equal(grouped[0].at, '2');
+});
+
+test('Packs: international standards first, RBI only as a regional example; every pack lists its rules and only tightens', () => {
+  const list = lib.packs.listPacks([]);
+  assert.equal(list[0].id, 'ISO27001');
+  assert.equal(list.find((p) => p.id === 'RBI').scope, 'regional');
+  assert.ok(list.filter((p) => p.id !== 'RBI').every((p) => p.scope === 'international'));
+  assert.ok(list.every((p) => p.rules.length > 0));
+  const loose = { ...lib.config.DEFAULT_CONFIG, blockOnUnreadable: false, precheckBlocks: false, reopenOnDrift: false, requireSecondAdmin: false, quorum: { LOW: 1, MEDIUM: 3, HIGH: 4, CRITICAL: 5 }, expiryDays: 7 };
+  for (const p of list) {
+    const next = lib.packs.applyPack(loose, p.id);
+    for (const l of ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']) assert.ok(next.quorum[l] >= loose.quorum[l], `${p.id} never lowers quorum`);
+    assert.ok(next.expiryDays <= loose.expiryDays, `${p.id} never lengthens expiry`);
+  }
+  assert.equal(lib.packs.applyPack(loose, 'ISO27001').blockOnUnreadable, true);
+});
+
+const { parseRuleFile, RULE_FILE_TEMPLATE } = await import('../src/lib/record/rulefile.js');
+const ruleFile = (rules, extra = {}) => JSON.stringify({ format: 'vaultgate-rules/1', name: 'Test policy', rules, ...extra });
+
+test('Rule file: the template is valid and only tightens', () => {
+  const cfg = lib.config.DEFAULT_CONFIG;
+  const r = parseRuleFile(JSON.stringify(RULE_FILE_TEMPLATE), cfg);
+  assert.equal(r.ok, true, r.errors.join('\n'));
+  assert.equal(r.next.quorum.CRITICAL, 3);
+  assert.equal(r.next.expiryDays, 10);
+  assert.ok(r.next.protectedPaths.some((p) => p.pattern === 'src/ledger/'));
+  assert.ok(r.next.protectedPaths.some((p) => p.pattern === 'src/payments/crypto/'), 'existing rules kept');
+  assert.equal(r.next.failClosed, true);
+  assert.match(r.sha256, /^[0-9a-f]{64}$/);
+});
+
+test('Rule file guardrails: weakening, unknown keys, people, switching off, bad format are all rejected as a whole', () => {
+  const cfg = lib.config.DEFAULT_CONFIG;
+  const bad = (text, re) => { const r = parseRuleFile(text, cfg); assert.equal(r.ok, false); assert.ok(r.errors.some((e) => re.test(e)), r.errors.join(' | ')); assert.equal(r.next, undefined); };
+  bad(ruleFile({ quorum: { HIGH: 1 } }), /weaken/);
+  bad(ruleFile({ expiryDays: 60 }), /weaken/);
+  bad(ruleFile({ codeEvidenceMinRisk: 'CRITICAL' }), /weaken/);
+  bad(ruleFile({ protectedPaths: [{ pattern: 'src/payments/crypto/', rule: 'x', minRisk: 'LOW' }] }), /weaken/);
+  bad(ruleFile({ precheckBlocks: false }), /only switch this ON/);
+  bad(ruleFile({ failClosed: false }), /not a rule a file can set/);
+  bad(ruleFile({ contractors: ['abc'] }), /not a rule a file can set/);
+  bad(ruleFile({ cabMembers: ['abc'] }), /not a rule a file can set/);
+  bad(ruleFile({ quorum: { HIGH: 3 } }, { extra: 1 }), /Unknown field/);
+  bad(JSON.stringify({ format: 'other', name: 'x', rules: { expiryDays: 5 } }), /format/);
+  bad('not json', /JSON/);
+  bad('', /empty/);
+  bad(ruleFile({ protectedPaths: [{ pattern: '../etc', rule: 'x', minRisk: 'HIGH' }] }), /pattern/);
+  bad(ruleFile({ freezeWindows: [{ name: 'x', start: '2027-02-01T00:00:00Z', end: '2027-01-01T00:00:00Z' }] }), /after/);
+  bad('{"a":"' + 'x'.repeat(21000) + '"}', /too large/);
+  // One good + one bad rule: nothing at all is applied.
+  bad(ruleFile({ quorum: { CRITICAL: 4 }, expiryDays: 90 }), /weaken/);
+});
+
+test('Rule file e2e: preview changes nothing; proposing needs a second admin and is recorded with the file fingerprint', async () => {
+  await setConfig({ requireSecondAdmin: true });
+  const before = await kvs.get('config');
+  const text = ruleFile({ quorum: { CRITICAL: 4 }, freezeMonthDays: [{ name: 'Month-end', days: [30, 31] }] });
+  const preview = await call('previewRuleFile', { text }, 'admin');
+  assert.equal(preview.ok, true);
+  assert.ok(preview.items.length >= 2);
+  assert.deepEqual(await kvs.get('config'), before, 'preview changes nothing');
+  const weak = await call('previewRuleFile', { text: ruleFile({ expiryDays: 365, codeEvidenceMinRisk: 'HIGH' }) }, 'admin');
+  assert.ok(weak.errors.some((e) => /expiryDays/.test(e)));
+  assert.equal((await call('previewRuleFile', { text: ruleFile({ codeEvidenceMinRisk: 'HIGH' }) }, 'admin')).ok, true, 'NEVER -> HIGH is stricter');
+  assert.equal(weak.ok, false);
+  await assert.rejects(call('previewRuleFile', { text }, 'rahul'), /administrators/);
+  const res = await call('applyRuleFile', { text }, 'admin');
+  assert.equal(res.ok, true);
+  assert.equal(res.applied, false, 'waits for a second admin');
+  assert.match(res.proposal.label, /Custom rule pack "Test policy" \(SHA-256 [0-9a-f]{16}\)/);
+  await call('approveSettings', { id: res.proposal.id }, 'admin2');
+  const cfg = await kvs.get('config');
+  assert.equal(cfg.quorum.CRITICAL, 4);
+  assert.ok(cfg.freezeMonthDays.some((w) => w.name === 'Month-end'));
+  assert.equal(cfg.failClosed, true);
 });

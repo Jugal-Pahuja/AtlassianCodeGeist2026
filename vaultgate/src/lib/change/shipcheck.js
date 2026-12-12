@@ -54,6 +54,22 @@ export async function currentCommit(issueKey, text) {
 }
 
 /**
+ * Group repeated reports of the same deploy (older logs may hold duplicates).
+ * Keeps the newest time, the first time and how many times it was reported. Pure.
+ */
+export function groupDeploys(entries) {
+  const out = [];
+  for (const d of entries || []) {
+    const i = out.findIndex((e) => e.issueKey === d.issueKey && e.sha === d.sha && e.environment === d.environment && e.verdict === d.verdict && (e.receiptSeq || null) === (d.receiptSeq || null));
+    if (i < 0) { out.push({ ...d, firstAt: d.firstAt || d.at, reports: d.reports || 1 }); continue; }
+    const prev = out[i];
+    out.splice(i, 1);
+    out.push({ ...d, firstAt: prev.firstAt, reports: prev.reports + (d.reports || 1) });
+  }
+  return out;
+}
+
+/**
  * The pipeline reports what went live. Returns { verdict, ... } where verdict is
  *   MATCH       deployed exactly what was approved -> SHIPPED (verified)
  *   MISMATCH    deployed something else            -> flagged
@@ -70,10 +86,22 @@ export async function reportDeployment({ issueKey, commitId, environment, by }) 
   else if (!latest.approvedCommit) verdict = 'UNVERIFIED';
   else verdict = sameCommit(latest.approvedCommit, sha) ? 'MATCH' : 'MISMATCH';
 
-  const entry = { issueKey, sha, environment: environment || 'production', by, at: new Date().toISOString(), verdict, receiptSeq: latest?.seq || null, approvedCommit: latest?.approvedCommit || null };
+  const now = new Date().toISOString();
+  const entry = { issueKey, sha, environment: environment || 'production', by, at: now, firstAt: now, reports: 1, verdict, receiptSeq: latest?.seq || null, approvedCommit: latest?.approvedCommit || null };
   const log = (await kvs.get('deploy-log')) || [];
+  // The same deploy reported again (same ticket, commit, environment, verdict
+  // and approval) updates its row instead of adding a duplicate. A different
+  // commit, environment or approval is a new row, so no history is lost.
+  const same = log.findIndex((e) => e.issueKey === issueKey && e.sha === sha && e.environment === entry.environment && e.verdict === verdict && (e.receiptSeq || null) === entry.receiptSeq);
+  const repeat = same >= 0;
+  if (repeat) {
+    const prev = log[same];
+    Object.assign(entry, { firstAt: prev.firstAt || prev.at, reports: (prev.reports || 1) + 1 });
+    log.splice(same, 1);
+  }
   log.push(entry);
   await kvs.set('deploy-log', log.slice(-500));
+  if (repeat) return { ...entry, repeat: true, previousState: state?.state || null };
 
   if (verdict === 'MATCH') {
     await deactivate(issueKey);
