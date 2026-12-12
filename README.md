@@ -151,6 +151,13 @@ suggestions.
   whole file, people are never taken from a file, hard locks never change. You see a preview of every change,
   a second admin approves it, and it is recorded in the receipt chain with the file's SHA-256 fingerprint.
 
+### Teamwork Graph
+- **Writes** each release's VaultGate status to Teamwork Graph, so it is visible in Rovo search.
+- **Reads** Atlassian Teams through registered (persisted) Cypher queries: if an approver shares an Atlassian
+  team with someone who worked on the release, the panel says so and the receipt records it for auditors.
+  This is an observation only; it never blocks or allows an approval.
+- An admin **probe** shows exactly what the graph returns on the site, and where the query keys are saved.
+
 ### Administration
 - **Home**: status, headline numbers, an automatic **setup checklist** with "Show me how" / "Fix",
   recent activity, alerts, one-click Jira searches by VaultGate status.
@@ -207,7 +214,7 @@ Each bank maps them to its own control library.
 ```bash
 cd vaultgate
 npm install
-npm test                 # 174 automated tests
+npm test                 # 179 automated tests
 forge deploy -e development
 forge install -e development --site <your-site>.atlassian.net --product jira
 ```
@@ -249,12 +256,13 @@ A full manual test plan is in [`MANUAL_TEST_CHECKLIST.md`](MANUAL_TEST_CHECKLIST
 
 ## 9. Rovo agent, skills and MCP
 
-**Rovo agent "VaultGate"** answers from VaultGate's rules (18 tools), for example:
+**Rovo agent "VaultGate"** answers from VaultGate's rules (21 tools), for example:
 - *Is PAY-12 cleared to ship? Can I approve it? Who can?*
 - *Who wrote and who reviewed the code for PAY-12? Is the review independent?*
 - *Is PAY-12 a standard change? Does it need the CAB?*
 - *How was PAY-12 reviewed before approval?*
 - *What's blocking my releases?* / *Why was PAY-12 sent back?*
+- *What does VG-CODE-1 mean?* / *Is receipt #14 genuine?* / *(admins) Check this rule file*
 - *Answer these audit requests…* / *Did any approval skip VaultGate?* (admins)
 
 **Rovo skills**: `release-approval-check` (step-by-step approval check) and `audit-evidence-answering`.
@@ -266,7 +274,10 @@ tools for the app. An AI coding assistant can then:
 - call `register-ai-change` after writing code, so the requester cannot approve that release,
 - call `check-release` before suggesting a merge or deploy,
 - answer *"what's blocking my releases?"* (`my-releases`) and *"why was PAY-12 sent back?"*
-  (`what-changed-after-approval`).
+  (`what-changed-after-approval`),
+- explain a control and its framework references (`explain-control`),
+- check that an approval receipt is genuine: fingerprint, link, whole chain, Confluence anchor (`verify-receipt`),
+- help a compliance officer draft a rule file and check it without applying anything (`check-rule-file`, admins).
 
 AI tools can read and register AI-written code; they can **never** approve, submit code evidence or
 change settings. Setup steps for banks: [`vaultgate/integrations/coding-assistants`](vaultgate/integrations/coding-assistants).
@@ -311,7 +322,7 @@ Scheduled jobs ────────────► scheduled.js ─┘      
 - **Status in Jira:** issue property `vaultgate` (searchable: `vaultgateState = "DRIFT"`).
 - **Forge modules:** `jira:issuePanel`, `jira:adminPage`, 2 × `jira:workflowValidator`,
   `jira:entityProperty`, event `trigger`s, `scheduledTrigger`s, `rovo:agent`, `rovo:skill`, `rovo:mcp`,
-  19 `action`s, `graph:connector`.
+  22 `action`s, `graph:connector`.
 - **Permissions:** `read:jira-work`, `write:jira-work`, `read:jira-user`, `read:page:confluence`,
   `read:confluence-content.summary`, `read:space:confluence`, `write:page:confluence`,
   `write:confluence-file`, `read:object:jira`, `write:object:jira`, `delete:object:jira`,
@@ -333,7 +344,7 @@ Scheduled jobs ────────────► scheduled.js ─┘      
 cd vaultgate && npm test
 ```
 
-174 automated tests run the real handlers (validator, events, resolvers, actions) against in-memory
+179 automated tests run the real handlers (validator, events, resolvers, actions) against in-memory
 fakes of Jira, Confluence and Forge storage. They cover every rule, the hard locks, the bypass detector,
 signed code evidence (forged, copied, replayed, unmapped), the chain (tampering, deletion, rebuilt chain
 vs. Confluence anchor, race-safe numbering), Auditor Autopilot statuses, the Review room, Change Autopilot

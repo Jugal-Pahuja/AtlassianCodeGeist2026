@@ -19,7 +19,7 @@ server. Nothing is installed on your machine except this configuration.
 Atlassian Administration → **Apps** → **Sites** → your site → **Connected apps** → **VaultGate** → turn on
 the tools to expose to external AI clients (at least `get-bank-rules`, `register-ai-change`,
 `check-release`, `can-i-approve`, `get-code-evidence`, `my-releases`,
-`what-changed-after-approval`).
+`what-changed-after-approval`, `explain-control`, `verify-receipt`; admins may add `check-rule-file`).
 
 External access is off by default. See Atlassian's guide:
 https://support.atlassian.com/organization-administration/docs/configure-tools-for-an-external-mcp-server/

@@ -76,6 +76,8 @@ function buildReceipt(pending, event, config = {}) {
     // auditors (never penalties).
     reviews: pending.reviews || {},
     reviewObservations: reviewObservations(pending.reviews || {}, pending.risk?.level, config),
+    // Teamwork Graph: shared Atlassian teams (observation only, never a block).
+    teamOverlap: pending.teamOverlap || {},
   };
   // F24: which rules/laws this receipt is evidence for.
   receipt.ruleTags = ruleTagsFor(receipt, config.activePacks);

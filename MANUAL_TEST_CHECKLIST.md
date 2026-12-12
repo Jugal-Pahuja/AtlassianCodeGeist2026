@@ -3,7 +3,7 @@
 This list covers everything added from **6 to 11 Dec 2026** (commits `bfb7195`, `11bc490` and `ddf6d1b`).
 Tick each box as you go. If something fails, note **what you did, what you expected, what you saw**, and take a screenshot.
 
-Automated tests already pass (`cd vaultgate && npm test` → **174 passing**). This checklist is about checking it on the **real Jira site**.
+Automated tests already pass (`cd vaultgate && npm test` → **179 passing**). This checklist is about checking it on the **real Jira site**.
 
 - **Site:** https://one-atlas-zsuy.atlassian.net
 - **Environment:** development (deploy the latest `main` first; the deploy output must still say "eligible for the Runs on Atlassian program")
@@ -313,6 +313,14 @@ Open Rovo chat → pick the **VaultGate** agent. Every answer must come from Vau
 - [ ] **Rule packs:** ISO/IEC 27001:2022 is listed first under International standards; every pack has **View rules** showing exactly what it turns on.
 - [ ] **Your own rule pack** (Change control → Rule change radar): **Start from the template** → **Check file** → preview cards of every change → **Propose these rules** → the blue box at the top asks a second admin. After approval the settings show the new rules and the receipt chain has a settings record named `Custom rule pack "…" (SHA-256 …)`.
 - [ ] Guardrails: change the template to `"expiryDays": 365` → **Check file** says it would weaken the rule and nothing can be proposed. Add `"contractors": [...]` or `"failClosed": false` → rejected as "not a rule a file can set". Break the JSON → "Not valid JSON".
+
+## 5l. Teamwork Graph teams and new agent / MCP tools
+
+- [ ] Teamwork Graph probe: with the 3 query keys saved, **Your Atlassian teams** shows N found.
+- [ ] **Shared team notice:** as an approver who is in the same Atlassian team as someone who worked on a ticket, open it → blue notice "You share a team with someone who worked on this" with that person. Approving still works exactly as before (it never blocks). The new receipt contains `teamOverlap`.
+- [ ] Rovo agent: *"What does VG-CODE-1 mean?"* → control, what it checks, framework references, "not legal advice".
+- [ ] Rovo agent: *"Is receipt #14 genuine?"* → genuine yes/no with fingerprint, link, chain and anchor checks.
+- [ ] Rovo agent (admin): paste a rule file and ask *"Check this rule file"* → accepted or the list of problems; settings unchanged afterwards.
 
 ---
 

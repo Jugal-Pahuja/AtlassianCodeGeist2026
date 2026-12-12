@@ -228,3 +228,46 @@ test('what-changed-after-approval: what changed, by whom and when; nothing when 
   assert.equal(r.changes[0].by, 'priya');
   assert.equal(r.sentBackTo, 'In Progress');
 });
+
+/* ------------------- controls, rule files, receipts (agent + MCP) ------------------- */
+
+test('explain-control: one control by id or block reason, or the whole catalogue', async () => {
+  const one = await action('explainControl', { controlId: 'vg-code-1' }, 'rahul');
+  assert.equal(one.control.id, 'VG-CODE-1');
+  assert.ok(one.control.refs.length > 0);
+  assert.match(one.note, /not legal advice/);
+  assert.equal((await action('explainControl', { controlId: 'SOD' }, 'rahul')).control.id, 'VG-SOD-1');
+  assert.ok((await action('explainControl', {}, 'rahul')).controls.length >= 15);
+  assert.equal((await action('explainControl', { controlId: 'NOPE' }, 'rahul')).ok, false);
+});
+
+test('check-rule-file: admins only, says what would change, never applies anything', async () => {
+  const before = await kvs.get('config');
+  const file = JSON.stringify({ format: 'vaultgate-rules/1', name: 'Bank policy', rules: { freezeMonthDays: [{ name: 'Month-end', days: [31] }] } });
+  assert.equal((await action('checkRuleFile', { ruleFile: file }, 'rahul')).ok, false, 'not an admin');
+  const r = await action('checkRuleFile', { ruleFile: file }, 'admin');
+  assert.equal(r.accepted, true);
+  assert.ok(r.wouldChange.length > 0);
+  assert.match(r.fingerprint, /^[0-9a-f]{64}$/);
+  assert.deepEqual(await kvs.get('config'), before, 'nothing applied');
+  const weak = await action('checkRuleFile', { ruleFile: JSON.stringify({ format: 'vaultgate-rules/1', name: 'x', rules: { failClosed: false } }) }, 'admin');
+  assert.equal(weak.accepted, false);
+  assert.ok(weak.problems.length > 0);
+});
+
+test('verify-receipt: genuine receipt passes; an edited one is caught; only visible tickets', async () => {
+  const { appendReceipt } = await import('../src/lib/record/receipts.js');
+  await appendReceipt({ kind: 'NORMAL', issueKey: 'OPS-1', approverId: 'rahul', approvedAt: new Date().toISOString(), evidence: { involved: [] } });
+  const ok = await action('verifyReceipt', { receiptNumber: '#1' }, 'rahul');
+  assert.equal(ok.genuine, true);
+  assert.equal(ok.fingerprintMatches, true);
+  assert.equal(ok.linkedToPrevious, true);
+  const stored = await kvs.get('receipt:000001') || await kvs.get([...kvs.store.keys()].find((k) => k.startsWith('receipt:')));
+  const key = [...kvs.store.keys()].find((k) => k.startsWith('receipt:'));
+  kvs.store.set(key, { ...stored, approverId: 'someone-else' });
+  const bad = await action('verifyReceipt', { receiptNumber: '1' }, 'rahul');
+  assert.equal(bad.genuine, false);
+  assert.equal(bad.fingerprintMatches, false);
+  assert.equal((await action('verifyReceipt', { receiptNumber: '99' }, 'rahul')).found, false);
+  assert.equal((await action('verifyReceipt', { receiptNumber: 'abc' }, 'rahul')).ok, false);
+});

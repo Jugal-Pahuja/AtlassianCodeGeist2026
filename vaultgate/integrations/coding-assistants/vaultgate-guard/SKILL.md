@@ -36,6 +36,9 @@ VaultGate decides with fixed rules; you only relay its answers.
   code review was not independent.
 - "What's blocking my releases?" → `my-releases`; blocked tickets first, each with its next step.
 - "Why was <KEY> sent back?" → `what-changed-after-approval`; what changed, who, when.
+- "What does VG-CODE-1 mean?" → `explain-control`; framework references are guidance, not legal advice.
+- "Is receipt #14 genuine?" → `verify-receipt`; say whether it can be trusted and which check failed.
+- Drafting a VaultGate rule file (admins) → `check-rule-file` after each edit; it never applies anything.
 
 ## Rules
 

@@ -12,4 +12,5 @@ export {
   canIApprove, registerCommitAction, reportDeploymentAction, findAffectedReleasesAction, draftRuleTasksAction, pickAuditSampleAction,
   getChangeLane, getCodeEvidence, getReviewRecord, answerAuditRequestsAction, listBypassesAction,
   myReleases, whatChangedAfterApproval,
+  explainControl, checkRuleFile, verifyReceipt,
 } from './actions.js';

@@ -770,6 +770,15 @@ const Panel = () => {
           </Text>
         </SectionMessage>
       )}
+      {!receipt && data.teamCheck?.shared?.length > 0 && (
+        <SectionMessage appearance="information" title="You share a team with someone who worked on this">
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            <Text>Atlassian Teams shows you in the same team as</Text>
+            {data.teamCheck.shared.map((p) => <User key={p.accountId} accountId={p.accountId} />)}
+            <Text>{'. VaultGate does not block this. It is recorded with your approval so auditors can see it.'}</Text>
+          </Inline>
+        </SectionMessage>
+      )}
       {(viewerDecision.warnings || []).filter((w) => w.rule === 'EV-1').map((w, i) => (
         <SectionMessage key={`ev${i}`} appearance="information" title={w.title}>
           <Text>{w.detail}</Text>

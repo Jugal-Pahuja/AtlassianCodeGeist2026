@@ -36,7 +36,7 @@ import {
 } from './lib/change/review.js';
 import { getState } from './lib/rules/state.js';
 import { findBuddyRings, findRubberStamps, ringForPair, getBuddyRingsCached } from './lib/reports/insights.js';
-import { probeGraph } from './lib/atlassian/graph.js';
+import { probeGraph, QUERY_STEPS, KEYS_STORE, cleanKeys, teamOverlap } from './lib/atlassian/graph.js';
 import { groupDeploys } from './lib/change/shipcheck.js';
 import { parseRuleFile, RULE_FILE_TEMPLATE } from './lib/record/rulefile.js';
 import { assertUserCanViewIssue, assertJiraAdmin, addUserComment, addAppComment, adf, getIssue, getAssignableUsers } from './lib/atlassian/jira.js';
@@ -135,6 +135,15 @@ resolver.define('getOverview', async ({ payload, context }) => {
     warnings: gate.sod?.warnings || [],
   };
   const people = involvedPeople(evidence);
+  // Teamwork Graph: shared Atlassian teams between the viewer and the people
+  // who worked on this release. Warning only; never part of the decision.
+  let teamCheck = null;
+  try {
+    teamCheck = await teamOverlap({ approverId: viewerId, peopleIds: people.map((p) => p.accountId), keys: (await kvs.get(KEYS_STORE)) || {}, kvs });
+    if (teamCheck) await kvs.set(`team-overlap:${issueKey}:${viewerId}`, teamCheck, { ttl: { unit: 'DAYS', value: 7 } });
+  } catch (error) {
+    console.warn(`VaultGate: team check skipped for ${issueKey}: ${error.message}`);
+  }
 
   // Release approvals only; a BYPASS record (approved without VaultGate) is
   // reported separately so it can never look like a valid approval.
@@ -200,6 +209,7 @@ resolver.define('getOverview', async ({ payload, context }) => {
     },
     people,
     viewerDecision,
+    teamCheck,
     viewerRing,
     suggestions,
     // Set when the release was sent back for re-approval after a change.
@@ -483,7 +493,23 @@ resolver.define('probeGraph', async ({ payload, context }) => {
     await assertUserCanViewIssue(key);
     issueId = (await getIssue(key))?.id || null;
   }
-  return probeGraph({ accountId: context.accountId, cloudId: context.cloudId, issueId });
+  return probeGraph({ accountId: context.accountId, cloudId: context.cloudId, issueId, keys: (await kvs.get(KEYS_STORE)) || {} });
+});
+
+/** Teamwork Graph: the queries to register, and the keys saved so far. Admin only. */
+resolver.define('graphSetup', async () => {
+  await assertJiraAdmin();
+  const keys = (await kvs.get(KEYS_STORE)) || {};
+  return { queries: QUERY_STEPS.map((q) => ({ id: q.id, title: q.title, cypher: q.cypher, key: keys[q.id] || '' })) };
+});
+
+/** Teamwork Graph: save the query keys from the Query Builder. Admin only; keys are only ids, never queries. */
+resolver.define('saveGraphKeys', async ({ payload }) => {
+  await assertJiraAdmin();
+  const { keys, errors } = cleanKeys(payload?.keys);
+  if (errors.length) return { ok: false, errors };
+  await kvs.set(KEYS_STORE, keys);
+  return { ok: true, saved: Object.keys(keys).length };
 });
 
 resolver.define('anchorNow', async () => {

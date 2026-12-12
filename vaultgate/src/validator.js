@@ -15,6 +15,7 @@
  *     what it WOULD have blocked, so a bank can trial it with zero risk.
  *   - allowed: a snapshot is saved; events.js turns it into a receipt.
  */
+import { kvs } from '@forge/kvs';
 import { getConfig } from './lib/rules/config.js';
 import { assess, decide, recordSignoff, enqueueFrozen, logBlock } from './lib/rules/gate.js';
 import { savePending, markGuardedStatus } from './lib/record/receipts.js';
@@ -116,6 +117,8 @@ export async function validate(args) {
       createdAt: a.evidence.root.created || null,
       // Review Room: what each signer reviewed, for the receipt.
       reviews: Object.fromEntries(await Promise.all((d.quorum ? d.quorum.people : [approverId]).map(async (id) => [id, id === approverId ? myReview : await reviewOf(id)]))),
+      // Teamwork Graph: shared teams each signer saw in the panel (warning only, recorded for auditors).
+      teamOverlap: Object.fromEntries((await Promise.all((d.quorum ? d.quorum.people : [approverId]).map(async (id) => [id, await kvs.get(`team-overlap:${issueKey}:${id}`)]))).filter(([, v]) => v)),
     });
     return { result: true };
   } catch (error) {

@@ -203,6 +203,9 @@ const Admin = () => {
   // Teamwork Graph probe (read-only).
   const [probeKey, setProbeKey] = useState('');
   const [probe, setProbe] = useState(null);
+  const [graphSetup, setGraphSetup] = useState(null);
+  const [graphKeys, setGraphKeys] = useState({});
+  const [graphSaved, setGraphSaved] = useState(null);
   const [openPack, setOpenPack] = useState(null);
   // Custom rule pack (rule file).
   const [ruleText, setRuleText] = useState('');
@@ -539,6 +542,34 @@ const Admin = () => {
               </Stack>
               <LoadingButton isLoading={busy === 'probe'} onClick={() => run('probe', async () => { setProbe(await invoke('probeGraph', { issueKey: probeKey })); })}>Run probe</LoadingButton>
             </Inline>
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <LoadingButton spacing="compact" isLoading={busy === 'gsetup'} onClick={() => run('gsetup', async () => {
+                if (graphSetup) { setGraphSetup(null); return; }
+                const g = await invoke('graphSetup');
+                setGraphSetup(g);
+                setGraphKeys(Object.fromEntries(g.queries.map((q) => [q.id, q.key])));
+                setGraphSaved(null);
+              })}>{graphSetup ? 'Hide query setup' : 'Set up graph queries'}</LoadingButton>
+            </Inline>
+            {graphSetup && (
+              <Box xcss={cardStyle}>
+                <Stack space="space.150">
+                  <Text>Atlassian only lets apps run registered queries. Register each query below once in Atlassian's Query Builder (teamwork-graph.atlassian.com/query-builder) against the VaultGate app, then paste the key it gives you. Each query takes one parameter, id.</Text>
+                  {graphSetup.queries.map((q) => (
+                    <Stack key={q.id} space="space.050">
+                      <Text weight="bold">{q.title}</Text>
+                      <CodeBlock language="text" text={q.cypher} />
+                      <Textfield id={`gk-${q.id}`} placeholder="Query key, e.g. b2c1a0f4-8e21-4c9a-9f0b-3d5e7a1c2b44" value={graphKeys[q.id] || ''} onChange={(e) => setGraphKeys({ ...graphKeys, [q.id]: e.target.value })} />
+                    </Stack>
+                  ))}
+                  <Inline space="space.100" alignBlock="center">
+                    <LoadingButton appearance="primary" isLoading={busy === 'gkeys'} onClick={() => run('gkeys', async () => setGraphSaved(await invoke('saveGraphKeys', { keys: graphKeys })))}>Save keys</LoadingButton>
+                    {graphSaved?.ok && <Lozenge appearance="success">{`${graphSaved.saved} saved`}</Lozenge>}
+                  </Inline>
+                  {graphSaved && !graphSaved.ok && <SectionMessage appearance="error">{graphSaved.errors.map((e, i) => <Text key={i}>{e}</Text>)}</SectionMessage>}
+                </Stack>
+              </Box>
+            )}
             {probe?.error && <SectionMessage appearance="error"><Text>{probe.error}</Text></SectionMessage>}
             {probe?.results && (
               <DynamicTable

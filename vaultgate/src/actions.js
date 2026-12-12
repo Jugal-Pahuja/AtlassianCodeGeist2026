@@ -15,7 +15,12 @@ import { kvs } from '@forge/kvs';
 import { getConfig } from './lib/rules/config.js';
 import { assess, decide } from './lib/rules/gate.js';
 import { getState } from './lib/rules/state.js';
-import { getReceiptsForIssue, loadAllReceipts, isReleaseReceipt } from './lib/record/receipts.js';
+import { getReceiptsForIssue, loadAllReceipts, isReleaseReceipt, getReceipt, computeReceiptHash, verifyChain, GENESIS } from './lib/record/receipts.js';
+import { CONTROLS, FRAMEWORK_NOTE, controlFor } from './lib/rules/controls.js';
+import { parseRuleFile } from './lib/record/rulefile.js';
+import { diffConfig, explainChanges, SETTINGS_KEY } from './lib/record/governance.js';
+import { normalizeConfig } from './lib/rules/config.js';
+import { checkAnchor } from './lib/record/anchor.js';
 import { templateLabel } from './lib/change/autopilot.js';
 import { parseRequests, answerRequests } from './lib/record/auditor.js';
 import { loadStates } from './lib/reports/board.js';
@@ -89,6 +94,66 @@ export const checkRelease = safe(async (payload, context) => {
     codeEvidence: a.evidence.code?.available
       ? `${a.evidence.code.prs.length} pull request(s); ${a.evidence.code.findings.length ? 'code review NOT independent' : 'code review independent'}`
       : (a.needsCode ? 'REQUIRED but missing' : 'none'),
+  };
+});
+
+/* ----------------------- controls, rule files, receipts ----------------------- */
+
+/**
+ * "What does VG-CODE-1 mean?" One control (by id or block reason such as SOD),
+ * or the whole catalogue. Read-only.
+ */
+export const explainControl = safe(async (payload) => {
+  const asked = String(payload.controlId || '').trim().toUpperCase();
+  if (!asked) return { ok: true, controls: Object.entries(CONTROLS).map(([id, c]) => ({ id, name: c.name, what: c.what })), note: FRAMEWORK_NOTE };
+  const c = controlFor(asked);
+  if (!c) return { ok: false, error: `Unknown control "${asked}". Ask without an id to list every control.` };
+  return { ok: true, control: c, note: FRAMEWORK_NOTE };
+});
+
+/**
+ * Check a draft rule file (admins). Says whether VaultGate would accept it and
+ * what it would change. NEVER applies anything: applying is done in the admin
+ * page and needs a second admin.
+ */
+export const checkRuleFile = safe(async (payload) => {
+  await assertJiraAdmin();
+  const current = await getConfig();
+  const parsed = parseRuleFile(payload.ruleFile, current);
+  if (!parsed.ok) return { ok: true, accepted: false, problems: parsed.errors, note: 'Nothing was applied. Fix every problem; one problem rejects the whole file.' };
+  const changes = explainChanges(diffConfig(current, normalizeConfig(parsed.next, current)));
+  return {
+    ok: true, accepted: true, name: parsed.name, fingerprint: parsed.sha256, wouldChange: changes,
+    note: 'Nothing was applied. To use it, paste it in VaultGate admin -> Change control -> Your own rule pack; a second admin must approve.',
+  };
+});
+
+/**
+ * "Is receipt #14 genuine?" Recomputes its fingerprint, checks the link to the
+ * receipt before it, the whole chain and the Confluence anchor. Read-only.
+ */
+export const verifyReceipt = safe(async (payload) => {
+  const seq = Number.parseInt(String(payload.receiptNumber || '').replace(/^#/, ''), 10);
+  if (!Number.isInteger(seq) || seq < 1) throw new Error('Give a receipt number, for example 14.');
+  const receipt = await getReceipt(seq);
+  if (!receipt) return { ok: true, found: false, receiptNumber: seq, note: `Receipt #${seq} does not exist in the chain.` };
+  // Only people who can see the ticket (or admins, for settings records) may inspect it.
+  if (receipt.issueKey === SETTINGS_KEY || !/^[A-Z][A-Z0-9_]+-\d+$/.test(receipt.issueKey || '')) await assertJiraAdmin();
+  else await assertUserCanViewIssue(receipt.issueKey);
+  const previous = seq > 1 ? await getReceipt(seq - 1) : null;
+  const fingerprintOk = computeReceiptHash(receipt) === receipt.hash;
+  const linkOk = receipt.prevHash === (previous ? previous.hash : GENESIS);
+  const chain = await verifyChain();
+  let anchor = null;
+  try { anchor = await checkAnchor(); } catch { anchor = null; }
+  const genuine = fingerprintOk && linkOk && chain.ok;
+  return {
+    ok: true, found: true, receiptNumber: seq, genuine,
+    kind: receipt.kind || 'NORMAL', issueKey: receipt.issueKey, approvedBy: receipt.approverId || null, approvedAt: receipt.approvedAt || null,
+    fingerprint: receipt.hash, fingerprintMatches: fingerprintOk, linkedToPrevious: linkOk,
+    wholeChainIntact: chain.ok, chainProblem: chain.ok ? undefined : chain.reason,
+    anchoredInConfluence: anchor ? (anchor.ok && anchor.seq >= seq) : false,
+    note: genuine ? 'This receipt is unchanged and correctly linked in an intact chain.' : 'This receipt can NOT be trusted as-is. See the failed checks.',
   };
 });
 

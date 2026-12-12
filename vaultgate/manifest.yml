@@ -91,6 +91,9 @@ modules:
         - get-review-record
         - my-releases
         - what-changed-after-approval
+        - explain-control
+        - check-rule-file
+        - verify-receipt
 
   # Rovo skills: step-by-step procedures the VaultGate agent follows, built
   # only from VaultGate's own actions (decisions stay with the fixed rules).
@@ -152,6 +155,9 @@ modules:
         - list-bypasses
         - my-releases
         - what-changed-after-approval
+        - explain-control
+        - check-rule-file
+        - verify-receipt
 
   action:
     - key: check-release
@@ -420,6 +426,39 @@ modules:
           type: string
           required: false
           description: The release ticket key, for example PAY-12. Leave empty to use the issue being viewed.
+    - key: explain-control
+      name: Explain a control
+      function: act-explain-control
+      actionVerb: GET
+      description: Explains a VaultGate control (for example VG-SOD-1 or VG-CODE-1, or a block reason such as SOD), what it checks and which international frameworks it helps evidence. Leave empty to list every control.
+      inputs:
+        controlId:
+          title: Control id
+          type: string
+          required: false
+          description: A control id like VG-CODE-1, or a block reason like SOD. Leave empty to list all.
+    - key: check-rule-file
+      name: Check a rule file
+      function: act-check-rule-file
+      actionVerb: GET
+      description: For Jira admins. Checks a draft VaultGate rule file (format vaultgate-rules/1) and says whether it would be accepted, every problem, and what it would change. Never applies anything; applying needs the admin page and a second admin.
+      inputs:
+        ruleFile:
+          title: Rule file
+          type: string
+          required: true
+          description: The whole rule file as JSON text.
+    - key: verify-receipt
+      name: Verify a receipt
+      function: act-verify-receipt
+      actionVerb: GET
+      description: Checks whether an approval receipt is genuine - recomputes its fingerprint, checks its link to the previous receipt, the whole chain and the Confluence anchor.
+      inputs:
+        receiptNumber:
+          title: Receipt number
+          type: string
+          required: true
+          description: The receipt number, for example 14.
     - key: answer-audit-requests
       name: Answer audit requests
       function: act-audit-requests
@@ -515,6 +554,12 @@ modules:
       handler: index.myReleases
     - key: act-what-changed
       handler: index.whatChangedAfterApproval
+    - key: act-explain-control
+      handler: index.explainControl
+    - key: act-check-rule-file
+      handler: index.checkRuleFile
+    - key: act-verify-receipt
+      handler: index.verifyReceipt
 
 resources:
   - key: panel
