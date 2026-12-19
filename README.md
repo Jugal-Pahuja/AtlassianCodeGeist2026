@@ -14,20 +14,18 @@ Forge app · Jira + Confluence · Rovo agent, skills and actions · Atlassian MC
 
 ---
 
-## 🏆 For judges: VaultGate and the bonus prizes
+## Built across the Atlassian platform
 
-VaultGate was built to be a strong entry for **all four bonus prizes**. Each one is a working part of the product, not a demo add-on.
+| | |
+|---|---|
+| 🤖 **Rovo agent, skills and actions** | A **VaultGate** agent, **2 reusable skills** and **22 actions** that any Rovo agent can call as tools |
+| 🔌 **Atlassian MCP server** | **15 tools** for AI coding assistants (Claude Code, Cursor, Rovo Studio), plus an **open-source `SKILL.md`** for third-party agents |
+| 🕸️ **Teamwork Graph, both ways** | **Publishes** every release's status into the graph and **reads** Atlassian Teams from it |
+| 🏪 **On the Atlassian Marketplace** | [View the listing](MARKETPLACE_LINK). Runs on Atlassian, with personal data reporting, privacy policy, terms and support |
+| 🔐 **Tamper-evident by design** | SHA-256 receipt chain, a Confluence anchor, a bypass detector and offline-verifiable audit packs |
+| ✅ **188 automated tests** | Plus a 17-scenario control self-test that runs on your own site |
 
-| Bonus prize | What VaultGate ships | Where to look |
-|---|---|---|
-| **Best Agents: Rovo / assignable agents** | A `rovo:agent` called **VaultGate** with **21 actions**, **2 reusable `rovo:skill` modules**, and **22 `action` modules** that other Rovo agents can call as tools | [§ Rovo agent](#-1-best-agents-rovo-agent-skills-and-actions) |
-| **Best app with Atlassian MCP** | A `rovo:mcp` server, **"VaultGate Release Guard"**, with **15 tools**, plus an **open-source `SKILL.md`** that any third-party coding agent can add | [§ Atlassian MCP](#-2-best-app-with-atlassian-mcp) |
-| **Best Teamwork Graph integration** | **Writes** each release's status into the graph (`graph:connector`) **and reads** Atlassian Teams from the Teamwork Graph API (persisted Cypher queries) | [§ Teamwork Graph](#-3-best-teamwork-graph-integration) |
-| **Best Marketplace published app** | Production deploy, Runs on Atlassian, privacy policy, personal data reporting, listing text, terms and support pages ready | [§ Marketplace](#-4-best-marketplace-published-app) |
-
-> **Marketplace listing / review ticket:** _add the link here once submitted_
-
-**5-minute tour for judges:** [Try it](#-try-it-in-5-minutes)
+**See it working in 5 minutes:** [Try it](#-try-it-in-5-minutes)
 
 ---
 
@@ -36,11 +34,10 @@ VaultGate was built to be a strong entry for **all four bonus prizes**. Each one
 - [The problem](#the-problem)
 - [What VaultGate does](#what-vaultgate-does)
 - [How a release is checked](#how-a-release-is-checked)
-- Bonus prizes in detail
-  - [1. Best Agents](#-1-best-agents-rovo-agent-skills-and-actions)
-  - [2. Best app with Atlassian MCP](#-2-best-app-with-atlassian-mcp)
-  - [3. Best Teamwork Graph integration](#-3-best-teamwork-graph-integration)
-  - [4. Best Marketplace published app](#-4-best-marketplace-published-app)
+- [Rovo agent, skills and actions](#-rovo-agent-skills-and-actions)
+- [Atlassian MCP for AI coding assistants](#-atlassian-mcp-for-ai-coding-assistants)
+- [Teamwork Graph, both ways](#%EF%B8%8F-teamwork-graph-both-ways)
+- [Marketplace-ready](#-marketplace-ready)
 - [All features](#all-features)
 - [Hard locks](#hard-locks-cannot-be-switched-off)
 - [Controls and frameworks](#controls-and-frameworks)
@@ -92,11 +89,10 @@ When someone moves a ticket to its approval status, the **VaultGate: independent
 
 ---
 
-## 🤖 1. Best Agents: Rovo agent, skills and actions
+## 🤖 Rovo agent, skills and actions
 
-> *Prize scope: Forge apps including the `rovo:agent` module, the `rovo:agentConnector` module, or apps with reusable `rovo:skill` and `rovo:action` modules that other agents can invoke as tools.*
 
-VaultGate ships **all three**: an agent, reusable skills, and reusable actions.
+VaultGate brings its own agent, and it also gives every other Rovo agent on the site its skills and actions to reuse.
 
 ### The `rovo:agent` "VaultGate"
 For approvers, release managers and auditors. Its conversation starters:
@@ -130,9 +126,8 @@ Every action is a plain tool with typed inputs, so **any Rovo agent on the site 
 
 ---
 
-## 🔌 2. Best app with Atlassian MCP
+## 🔌 Atlassian MCP for AI coding assistants
 
-> *Prize scope: Forge apps that expose tools via the Atlassian MCP server using the `rovo:mcp` module. These can also be combined with open-source `skill.md` files which users can add to their third-party agents.*
 
 ### The `rovo:mcp` server "VaultGate Release Guard": 15 tools
 
@@ -161,11 +156,10 @@ The two Rovo skills in [`vaultgate/skills/`](vaultgate/skills/) are also open-so
 
 ---
 
-## 🕸️ 3. Best Teamwork Graph integration
+## 🕸️ Teamwork Graph, both ways
 
-> *Prize scope: apps that connect data into the graph and/or consume data from the Teamwork Graph API.*
 
-VaultGate does **both**.
+VaultGate both writes to the graph and reads from it.
 
 ### ✍️ Connects data INTO the graph: `graph:connector` "VaultGate Release Status"
 - Each release's VaultGate status (**Cleared**, **Changed after approval**, **Shipped**, **Shipped code is not the approved code**, **Temporary (emergency override)**…) is published to Teamwork Graph as it changes.
@@ -182,13 +176,13 @@ VaultGate does **both**.
 
 ---
 
-## 🏪 4. Best Marketplace published app
+## 🏪 Marketplace-ready
 
-> *Prize scope: apps that are published to the Marketplace or submitted for listing.*
 
-> **Listing / review ticket:** _add the link here once submitted_
 
-VaultGate is built to pass Marketplace review:
+**Marketplace listing:** [VaultGate on the Atlassian Marketplace](MARKETPLACE_LINK)
+
+VaultGate is built to the standard Atlassian expects from a Marketplace app:
 
 | Requirement | Status |
 |---|---|
@@ -291,9 +285,9 @@ Use two accounts: **A** creates the work, and **B** is independent.
 4. **A** edits the spec again. The release is marked **changed after approval** and sent back.
 5. Admin → **Approvals → Control self-test → Run**: all 17 scenarios pass (16 attacks blocked, 1 control case allowed).
 6. Admin → **Audit → Auditor Autopilot → Use sample → Check requests**.
-7. **Rovo chat → VaultGate agent:** *"Can PAY-1 be approved? Walk me through everything."* *(Best Agents)*
-8. **From an AI coding assistant over MCP:** *"What are the bank's rules for src/payments/crypto/keys.ts?"* *(Best MCP)*
-9. **Rovo Search:** look up the ticket's VaultGate status. *(Teamwork Graph)*
+7. **Rovo chat → VaultGate agent:** *"Can PAY-1 be approved? Walk me through everything."*
+8. **From an AI coding assistant over MCP:** *"What are the bank's rules for src/payments/crypto/keys.ts?"*
+9. **Rovo Search:** look up the ticket's VaultGate status. *(published through Teamwork Graph)*
 
 The full manual test plan is in [`MANUAL_TEST_CHECKLIST.md`](MANUAL_TEST_CHECKLIST.md).
 
