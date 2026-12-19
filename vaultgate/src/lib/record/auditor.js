@@ -116,7 +116,7 @@ const lower = (s) => String(s || '').toLowerCase();
 
 /** Does a receipt match one request? Pure. */
 export function matchesRequest(r, req) {
-  if (r.kind === 'CONFIG_CHANGE' || r.kind === 'SELF_TEST') return false;
+  if (r.kind === 'CONFIG_CHANGE' || r.kind === 'SELF_TEST' || r.kind === 'REDACTION') return false;
   if (req.project && r.projectKey !== req.project) return false;
   if (req.period) {
     const range = periodRange(req.period);

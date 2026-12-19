@@ -15,7 +15,7 @@ import { kvs } from '@forge/kvs';
 import { getConfig } from './lib/rules/config.js';
 import { assess, decide } from './lib/rules/gate.js';
 import { getState } from './lib/rules/state.js';
-import { getReceiptsForIssue, loadAllReceipts, isReleaseReceipt, getReceipt, computeReceiptHash, verifyChain, GENESIS } from './lib/record/receipts.js';
+import { getReceiptsForIssue, loadAllReceipts, isReleaseReceipt, getReceipt, checkReceiptContent, verifyChain, GENESIS } from './lib/record/receipts.js';
 import { CONTROLS, FRAMEWORK_NOTE, controlFor } from './lib/rules/controls.js';
 import { parseRuleFile } from './lib/record/rulefile.js';
 import { diffConfig, explainChanges, SETTINGS_KEY } from './lib/record/governance.js';
@@ -141,7 +141,7 @@ export const verifyReceipt = safe(async (payload) => {
   if (receipt.issueKey === SETTINGS_KEY || !/^[A-Z][A-Z0-9_]+-\d+$/.test(receipt.issueKey || '')) await assertJiraAdmin();
   else await assertUserCanViewIssue(receipt.issueKey);
   const previous = seq > 1 ? await getReceipt(seq - 1) : null;
-  const fingerprintOk = computeReceiptHash(receipt) === receipt.hash;
+  const fingerprintOk = await checkReceiptContent(receipt);
   const linkOk = receipt.prevHash === (previous ? previous.hash : GENESIS);
   const chain = await verifyChain();
   let anchor = null;

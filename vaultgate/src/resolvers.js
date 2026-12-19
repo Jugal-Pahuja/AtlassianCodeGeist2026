@@ -18,7 +18,7 @@ import { getConfig, normalizeConfig } from './lib/rules/config.js';
 import { involvedPeople } from './lib/rules/sod.js';
 import {
   getReceiptsForIssue, verifyReceiptList, getReceipt, loadAllReceipts, verifyChain,
-  computeReceiptHash, GENESIS, demoTamper, demoRestore, isReleaseReceipt, appendReceipt,
+  computeReceiptHash, checkReceiptContent, GENESIS, demoTamper, demoRestore, isReleaseReceipt, appendReceipt,
 } from './lib/record/receipts.js';
 import { HARD_LOCKS } from './lib/rules/locks.js';
 import { leadTimeStats, templateLabel } from './lib/change/autopilot.js';
@@ -73,7 +73,7 @@ const resolver = new Resolver();
 
 /** Check one receipt in place: its own fingerprint, and its link to the one before. */
 async function verifySingleReceipt(receipt) {
-  const selfOk = computeReceiptHash(receipt) === receipt.hash;
+  const selfOk = await checkReceiptContent(receipt);
   let linkOk = true;
   if (receipt.seq > 1) {
     const prev = await getReceipt(receipt.seq - 1);
@@ -403,6 +403,7 @@ resolver.define('getAdmin', async ({ context }) => {
       warnings: (r.warnings || []).map((w) => w.title),
       tamperedForDemo: Boolean(r.tamperedForDemo),
       kind: r.kind || 'NORMAL',
+      redaction: Boolean(r.redaction),
       ruleTags: r.ruleTags || [],
       changes: r.kind === 'CONFIG_CHANGE' ? (r.changes || []).map((c) => c.key) : undefined,
     })),

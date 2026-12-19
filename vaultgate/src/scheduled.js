@@ -178,3 +178,18 @@ export async function weekly(now = new Date()) {
     return null;
   }
 }
+
+/**
+ * Weekly personal data report: ask Atlassian which stored accounts were
+ * closed and remove them (see lib/record/privacy.js). A failure (for
+ * example a rate limit) is logged and simply retried next week.
+ */
+export async function privacyCheck() {
+  try {
+    const { runPrivacyCheck } = await import('./lib/record/privacy.js');
+    const result = await runPrivacyCheck();
+    if (result.closed) console.log(`VaultGate privacy: ${result.closed} closed account(s) removed (${result.receiptsCleaned} receipts, ${result.entriesCleaned} other records).`);
+  } catch (error) {
+    console.warn(`VaultGate privacy check failed, will retry next week: ${error?.message || error?.status || error}`);
+  }
+}

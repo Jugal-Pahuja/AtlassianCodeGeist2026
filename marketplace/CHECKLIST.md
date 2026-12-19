@@ -31,7 +31,7 @@ Reviewers and judges install on a fresh site, not ours.
 
 ## E. Publish the policy pages 🧑
 The listing needs public URLs. Simplest: once the repository is public, use the GitHub links to
-`marketplace/PRIVACY.md`, `TERMS.md` and `SUPPORT.md`. Fill in the support contact in `SUPPORT.md` first.
+`vaultgate/PRIVACY.md`, `marketplace/TERMS.md` and `marketplace/SUPPORT.md`. Fill in the support contact in `SUPPORT.md` first.
 
 ## F. Create the listing 🧑
 1. Partner profile → **Create new app** → choose **Forge app** → pick **VaultGate** from the developer

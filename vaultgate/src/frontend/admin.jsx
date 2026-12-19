@@ -354,7 +354,7 @@ const Admin = () => {
       { key: 'approver', content: <User accountId={r.approverId} /> },
       { key: 'when', content: <Text size="small">{when(r.approvedAt)}</Text> },
       { key: 'hash', content: <Tooltip content={r.hash}><Code>{`${r.hash.slice(0, 10)}…`}</Code></Tooltip> },
-      { key: 'flags', content: r.kind === 'CONFIG_CHANGE' ? <Lozenge appearance="new">Settings change</Lozenge> : (r.warnings || []).length ? <Lozenge appearance="moved">{r.warnings[0]}</Lozenge> : <Text>—</Text> },
+      { key: 'flags', content: r.kind === 'CONFIG_CHANGE' ? <Lozenge appearance="new">Settings change</Lozenge> : r.kind === 'REDACTION' ? <Lozenge appearance="default">Privacy removal</Lozenge> : r.redaction ? <Lozenge appearance="default">Closed account removed</Lozenge> : (r.warnings || []).length ? <Lozenge appearance="moved">{r.warnings[0]}</Lozenge> : <Text>—</Text> },
       ...(data.config.demoMode ? [{
         key: 'demo',
         content: r.tamperedForDemo

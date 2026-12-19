@@ -48,7 +48,7 @@ Decisions are made by fixed, explainable rules, never by AI. Runs entirely on At
 - Rovo agent answering "Can PAY-1 be approved?"
 
 ## Links
-- Privacy policy: link to `marketplace/PRIVACY.md` (public URL)
+- Privacy policy: link to `vaultgate/PRIVACY.md` (public URL)
 - End-user terms: link to `marketplace/TERMS.md`
 - Support: link to `marketplace/SUPPORT.md`
 - Documentation: link to the repository README

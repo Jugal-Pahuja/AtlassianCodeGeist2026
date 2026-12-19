@@ -31,7 +31,7 @@ export const GENESIS = 'GENESIS';
  * alarms (an approval that skipped VaultGate) and control self-test runs
  * also live in the chain, but must never be counted as approved releases.
  */
-export const NON_RELEASE_KINDS = ['CONFIG_CHANGE', 'BYPASS', 'SELF_TEST'];
+export const NON_RELEASE_KINDS = ['CONFIG_CHANGE', 'BYPASS', 'SELF_TEST', 'REDACTION'];
 export function isReleaseReceipt(r) {
   return Boolean(r) && !NON_RELEASE_KINDS.includes(r.kind);
 }
@@ -47,11 +47,63 @@ export function computeReceiptHash(receipt) {
   return hashValue(hashableBody(receipt));
 }
 
+/*
+ * Privacy removal (closed Atlassian accounts).
+ *
+ * When a person closes their Atlassian account, their account id must be
+ * removed from VaultGate's storage. Receipts are fingerprinted, so a receipt
+ * that is cleaned keeps its ORIGINAL `hash` (later receipts still link to
+ * it) and gets a `redaction` note: { recordSeq, bodyHash, at }.
+ *
+ *   bodyHash   fingerprint of the cleaned contents
+ *   recordSeq  the REDACTION receipt, written into the chain BEFORE the
+ *              cleanup, that lists { seq, bodyHash } for every cleaned receipt
+ *
+ * A cleaned receipt is accepted only when its contents match bodyHash AND a
+ * REDACTION receipt in the chain vouches for that exact bodyHash. So an
+ * official cleanup is visible and checkable, and a secret edit is still
+ * caught as tampering.
+ */
+
+/** Fingerprint of a cleaned receipt's contents (without `hash` and `redaction`). Pure. */
+export function computeRedactedBodyHash(receipt) {
+  const { hash, redaction, ...body } = receipt;
+  return hashValue(body);
+}
+
+/** Does this REDACTION receipt vouch for receipt `seq` with this bodyHash? Pure. */
+export function redactionVouches(record, seq, bodyHash) {
+  return Boolean(record) && record.kind === 'REDACTION'
+    && (record.redacted || []).some((r) => r.seq === seq && r.bodyHash === bodyHash);
+}
+
+/**
+ * Is a receipt's content genuine? Plain receipts must match their own
+ * fingerprint. Cleaned receipts must match their bodyHash, vouched for by
+ * the REDACTION receipt given (pass null when it could not be loaded). Pure.
+ */
+export function receiptContentOk(receipt, redactionRecord = null) {
+  if (!receipt) return false;
+  if (!receipt.redaction) return computeReceiptHash(receipt) === receipt.hash;
+  const { bodyHash, recordSeq } = receipt.redaction;
+  return computeRedactedBodyHash(receipt) === bodyHash
+    && Boolean(redactionRecord) && redactionRecord.seq === recordSeq && recordSeq > receipt.seq
+    && computeReceiptHash(redactionRecord) === redactionRecord.hash
+    && redactionVouches(redactionRecord, receipt.seq, bodyHash);
+}
+
+/** Same check, loading the REDACTION receipt from storage when needed. */
+export async function checkReceiptContent(receipt) {
+  const record = receipt?.redaction ? await getReceipt(receipt.redaction.recordSeq) : null;
+  return receiptContentOk(receipt, record);
+}
+
 /**
  * Check a list of receipts (sorted by seq) and report the first problem.
  * Pure function so it can be unit tested without Forge.
  */
 export function verifyReceiptList(receipts) {
+  const bySeq = new Map(receipts.map((r) => [r.seq, r]));
   let expectedPrev = GENESIS;
   let expectedSeq = 1;
   for (const receipt of receipts) {
@@ -61,7 +113,8 @@ export function verifyReceiptList(receipts) {
     if (receipt.prevHash !== expectedPrev) {
       return { ok: false, brokenAt: receipt.seq, reason: `Receipt #${receipt.seq} does not point to the real receipt before it. The chain was altered.` };
     }
-    if (computeReceiptHash(receipt) !== receipt.hash) {
+    const record = receipt.redaction ? bySeq.get(receipt.redaction.recordSeq) : null;
+    if (!receiptContentOk(receipt, record)) {
       return { ok: false, brokenAt: receipt.seq, reason: `Receipt #${receipt.seq} (${receipt.issueKey}) was changed after it was written. Its contents no longer match its fingerprint.` };
     }
     expectedPrev = receipt.hash;

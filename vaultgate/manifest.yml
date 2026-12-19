@@ -72,6 +72,11 @@ modules:
       function: weekly
       interval: week
 
+    # Personal data reporting: remove closed Atlassian accounts weekly.
+    - key: vaultgate-privacy
+      function: privacy-check
+      interval: week
+
   # F8: VaultGate's MCP server — Claude Code / Cursor / Rovo Studio agents can
   # ask "is this release cleared?", learn the bank's rules before writing code,
   # and register "I asked an AI to write this" (closes the AI loophole).
@@ -514,6 +519,9 @@ modules:
     - key: weekly
       handler: index.weekly
       timeoutSeconds: 120
+    - key: privacy-check
+      handler: index.privacyCheck
+      timeoutSeconds: 300
     - key: twg-connection-change
       handler: index.onConnectionChange
     - key: act-check
@@ -614,6 +622,8 @@ permissions:
     - manage:jira-project
     # Forge Key-Value Storage for receipts and settings.
     - storage:app
+    # Weekly check for closed Atlassian accounts (personal data reporting).
+    - report:personal-data
     # Teamwork Graph, read-only (admin probe). Never used to allow an approval.
     - read:graph:user:atlassian
     - read:graph:team:atlassian

@@ -83,7 +83,7 @@ export function buildHome(input) {
 
   // Recent activity: approvals, bypasses and blocks, newest first.
   const recent = [
-    ...receipts.filter((r) => r.kind !== 'CONFIG_CHANGE' && r.kind !== 'SELF_TEST').slice(-15).map((r) => ({
+    ...receipts.filter((r) => r.kind !== 'CONFIG_CHANGE' && r.kind !== 'SELF_TEST' && r.kind !== 'REDACTION').slice(-15).map((r) => ({
       at: r.approvedAt,
       kind: r.kind === 'BYPASS' ? 'bypass' : 'approved',
       issueKey: r.issueKey,

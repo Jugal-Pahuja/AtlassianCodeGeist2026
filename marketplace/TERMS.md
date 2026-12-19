@@ -8,7 +8,7 @@ _Last updated: December 2026_
    Framework references (for example ISO/IEC 27001, PCI DSS, DORA, SOX) are guidance only. You remain
    responsible for your own compliance and for how you configure the app.
 3. **Your data.** You keep all rights to your data. VaultGate processes it only to provide the app, as
-   described in the [privacy policy](PRIVACY.md).
+   described in the [privacy policy](../vaultgate/PRIVACY.md).
 4. **No warranty.** VaultGate is provided "as is", without warranties of any kind, to the extent permitted
    by law.
 5. **Limitation of liability.** To the extent permitted by law, the developers are not liable for any

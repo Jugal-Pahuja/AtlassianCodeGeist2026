@@ -141,7 +141,7 @@ const round1 = (n) => (n === null ? null : Math.round(n * 10) / 10);
 export function leadTimeStats(receipts) {
   const groups = { STANDARD: [], NORMAL: [], EMERGENCY: [], BEFORE: [] };
   for (const r of receipts) {
-    if (r.kind === 'CONFIG_CHANGE' || r.kind === 'BYPASS') continue;
+    if (r.kind === 'CONFIG_CHANGE' || r.kind === 'BYPASS' || r.kind === 'SELF_TEST' || r.kind === 'REDACTION') continue;
     if (!r.createdAt || !r.approvedAt) continue;
     const h = hoursBetween(r.createdAt, r.approvedAt);
     if (!Number.isFinite(h) || h < 0) continue;
