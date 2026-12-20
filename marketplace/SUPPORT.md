@@ -1,6 +1,6 @@
 # VaultGate support
 
-- **Report a problem or ask a question:** <!-- FILL IN: support email or issue tracker URL -->
+- **Report a problem or ask a question:** ramsaltman@gmail.com
 - **Response time:** best effort, usually within 2 business days.
 - **Before contacting us:** Admin → VaultGate → **Home** shows setup steps and alerts; **Approvals →
   Control self-test** checks that the rules work on your site.
