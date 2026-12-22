@@ -164,6 +164,8 @@ ISO/IEC 27001, PCI DSS v4.0, SOX ITGC and EU DORA in one click, plus your own ru
 
 ➡️ **[See every feature](docs/features.md)** · **[Controls and frameworks](docs/controls.md)**
 
+🧰 **There's more:** freeze calendar, watch-only mode, guard the guard, approver promise, Fast Lane, approved = shipped, buddy rings and rubber stamps, replay scan, incident trace-back, leadership risk board, access cleanup, Audit Room, auditor sample, rule change radar, JQL search and signed CI code evidence. **[Read how each one works →](docs/more-features.md)**
+
 ---
 
 ## 🧩 Built across the Atlassian platform
